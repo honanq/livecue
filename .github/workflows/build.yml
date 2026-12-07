@@ -1,0 +1,117 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipa-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Show Apple toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Test pure Swift core
+        run: swift test
+
+      - name: Generate Xcode project
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodegen generate --spec project.yml
+
+      - name: Validate app privacy descriptions
+        run: |
+          plutil -lint LiveCue/Info.plist
+          for key in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
+            value=$(/usr/libexec/PlistBuddy -c "Print :$key" LiveCue/Info.plist)
+            test -n "$value" || { echo "Missing privacy description: $key"; exit 1; }
+          done
+
+      - name: Compile and archive iOS app without signing
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project LiveCue.xcodeproj \
+            -scheme LiveCue \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            -archivePath build/LiveCue.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          app=build/LiveCue.xcarchive/Products/Applications/LiveCue.app
+          test -d "$app"
+          test -f "$app/LiveCue"
+          xcrun lipo -verify_arch arm64 "$app/LiveCue"
+          mkdir -p build/ipa/Payload
+          ditto "$app" build/ipa/Payload/LiveCue.app
+          (cd build/ipa && /usr/bin/zip -qry ../LiveCue-unsigned.ipa Payload)
+          unzip -t build/LiveCue-unsigned.ipa
+          (cd build && shasum -a 256 LiveCue-unsigned.ipa > SHA256SUMS.txt)
+
+      - name: Bundle source and generated Xcode project
+        run: |
+          set -euo pipefail
+          mkdir -p build/LiveCue-source
+          git archive --format=tar HEAD | tar -xf - -C build/LiveCue-source
+          ditto LiveCue.xcodeproj build/LiveCue-source/LiveCue.xcodeproj
+          ditto -c -k --keepParent build/LiveCue-source build/LiveCue-Xcode-source.zip
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: LiveCue-unsigned-ipa
+          path: |
+            build/LiveCue-unsigned.ipa
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload source with generated Xcode project
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: LiveCue-Xcode-source
+          path: build/LiveCue-Xcode-source.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Xcode build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: LiveCue-build-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
