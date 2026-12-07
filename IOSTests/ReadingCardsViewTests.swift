@@ -197,6 +197,22 @@ final class ReadingCardsViewTests: XCTestCase {
         XCTAssertEqual(view.contentOffset.y, expectedOffset(view, offset: 900), accuracy: 1)
     }
 
+    func testOpeningSecondPaneKeepsFirstPaneAtItsReadingPosition() {
+        let view = makeView()
+        let cards = deck(longText)
+        apply(view, cards: cards, offset: 400)
+        let savedY = view.contentOffset.y
+        XCTAssertGreaterThan(savedY, 0)
+        view.apply(cards: cards, fontSize: 32, mainOffset: 400, activeOffset: 0, activeAnswerID: nil,
+                   followEnabled: true, followRevision: 0, reduceMotion: true, isParked: true)
+        view.frame.size.height = 265
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.contentOffset.y, savedY, accuracy: 1)
+        apply(view, cards: cards, offset: 445)
+        XCTAssertEqual(view.contentOffset.y, expectedOffset(view, offset: 445), accuracy: 1)
+    }
+
     func testDeckIsBoundedAndEmptyTextAndOffsetsAreSafe() {
         let view = makeView()
         let cards = (0..<7).map { CueCard(id: "card-\($0)", text: "", isAnswer: false) }

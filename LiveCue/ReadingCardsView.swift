@@ -27,7 +27,7 @@ struct ReadingCardsView: UIViewRepresentable {
         view.apply(cards: cards, fontSize: fontSize, mainOffset: mainOffset,
                    activeOffset: activeOffset, activeAnswerID: activeAnswerID,
                    followEnabled: followEnabled, followRevision: followRevision,
-                   reduceMotion: reduceMotion)
+                   reduceMotion: reduceMotion, isParked: isParked)
     }
 }
 
@@ -185,6 +185,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     private var followEnabled = false
     private var followRevision: Int?
     private var reduceMotion = false
+    private var isParked = false
     private var readingOffset = 0
     private var pendingCardTop = false
     private var forceFollow = false
@@ -206,16 +207,17 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
 
     func apply(cards: [CueCard], fontSize: Double, mainOffset: Int, activeOffset: Int,
                activeAnswerID: UUID?, followEnabled: Bool, followRevision: Int,
-               reduceMotion: Bool) {
+               reduceMotion: Bool, isParked: Bool = false) {
         let deck = Array(cards.prefix(5))
         let firstChanged = self.cards.first?.id != deck.first?.id
         let revisionChanged = self.followRevision != followRevision
         let resumed = !self.followEnabled && followEnabled
         if revisionChanged || resumed { isFollowPaused = false }
-        if self.followEnabled && !followEnabled && !isTracking && !isDecelerating {
-            // Park any in-flight follow animation when the other pane takes over.
+        if isParked && !self.isParked && !isTracking && !isDragging && !isDecelerating {
             setContentOffset(contentOffset, animated: false)
         }
+        if self.isParked && !isParked { forceFollow = true }
+        self.isParked = isParked
         self.followEnabled = followEnabled
         self.followRevision = followRevision
         self.reduceMotion = reduceMotion
@@ -253,8 +255,9 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
         if lastSize != bounds.size {
+            // Parked text keeps its vertical position unless a width change rewraps the lines.
+            if !isParked || lastSize.width != bounds.width { forceFollow = true }
             lastSize = bounds.size
-            forceFollow = true
         }
         let width = max(1, bounds.width - 36)
         var y: CGFloat = 4
@@ -290,7 +293,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let target = CGPoint(x: 0, y: min(maximum, max(0, y)))
         guard abs(contentOffset.y - target.y) > 0.5 || contentOffset.x != 0 else { return }
         // UIScrollView's short native animation is interruptible; no timer or scroll-per-letter loop.
-        setContentOffset(target, animated: !reduceMotion && window != nil)
+        setContentOffset(target, animated: !isParked && !reduceMotion && window != nil)
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

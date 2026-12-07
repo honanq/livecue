@@ -9,7 +9,6 @@ struct PrompterView: View {
     @State private var showTranscript = false
     @State private var mainFollow = PaneFollow()
     @State private var secondaryFollow = PaneFollow()
-    @State private var mainResumedDuring: String?
 
     private struct PaneFollow {
         var enabled = true
@@ -68,7 +67,6 @@ struct PrompterView: View {
             secondaryFollow.resume()
         }
         .onChange(of: model.secondaryCard?.id) { _, newID in
-            mainResumedDuring = nil
             if newID == nil { resumeMain() } else { secondaryFollow.resume() }
         }
         .alert("需要留意", isPresented: Binding(get: { model.errorMessage != nil }, set: {
@@ -133,8 +131,8 @@ struct PrompterView: View {
             } else {
                 ReadingCardsView(cards: model.cards, fontSize: model.fontSize,
                                  mainOffset: model.progress.mainOffset, activeOffset: 0, activeAnswerID: nil,
-                                 followEnabled: mainFollow.enabled && mainResumedDuring == model.secondaryCard?.id,
-                                 followRevision: mainFollow.revision, scrollIdentifier: "livecue.mainCards") {
+                                 followEnabled: mainFollow.enabled, followRevision: mainFollow.revision,
+                                 isParked: model.secondaryCard != nil, scrollIdentifier: "livecue.mainCards") {
                     mainFollow.enabled = false
                 }
             }
@@ -197,7 +195,5 @@ struct PrompterView: View {
 
     private func resumeMain() {
         mainFollow.resume()
-        // An explicit resume can return the parked pane to its bookmark while card two keeps reading.
-        mainResumedDuring = model.secondaryCard?.id
     }
 }
