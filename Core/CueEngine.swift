@@ -4,7 +4,8 @@ import Foundation
 public final class CueEngine {
     public let document: ScriptDocument
     public private(set) var progress: CueProgress
-    public private(set) var secondaryOffset = 0
+    public private(set) var displayedSecondaryOffset = 0
+    public var secondaryOffset: Int { secondarySource == nil ? 0 : displayedSecondaryOffset }
     public private(set) var notice: String?
 
     public var activeAnswerID: UUID? {
@@ -12,8 +13,11 @@ public final class CueEngine {
         return nil
     }
 
-    public var secondaryCard: CueCard? {
-        switch secondarySource {
+    public var secondaryCard: CueCard? { secondarySource == nil ? nil : displayedSecondaryCard }
+
+    /// Last selected source, including its parked state after returning to the main card.
+    public var displayedSecondaryCard: CueCard? {
+        switch displayedSource {
         case let .paragraph(index):
             return CueCard(id: "side-\(document.id)-\(index)", text: paragraphs[index], isAnswer: false)
         case let .faq(id):
@@ -30,7 +34,14 @@ public final class CueEngine {
     private let main: [[Character]]
     private let questions: [UUID: FAQEntry]
     private let sideIndex: SideCueIndex
-    private var secondarySource: SideSource?
+    private var displayedSource: SideSource?
+    private var readingSecondary = false
+    private var secondarySource: SideSource? { readingSecondary ? displayedSource : nil }
+    private var locatingSecondary = false
+    private var locatingMain = false
+    private var mainAnchors: AnchorIndex?
+    private var secondaryAnchors: AnchorIndex?
+    private var questionMarkEnd = 0
     private var secondaryTarget: [Character] = []
     private var secondaryEvidence: [Character] = []
     private var paragraphLead: [Character] = []
@@ -97,6 +108,8 @@ public final class CueEngine {
 
     public func previous() {
         clearSecondary()
+        locatingMain = false
+        mainAnchors = nil
         if !main.isEmpty {
             if progress.mainIndex > 0 { progress.mainIndex -= 1 }
             else if progress.cycle > 1 {
@@ -114,6 +127,8 @@ public final class CueEngine {
         progress = CueProgress()
         mainEvidence = []
         clearSecondary()
+        locatingMain = false
+        mainAnchors = nil
         notice = nil
         fence()
     }
@@ -178,6 +193,9 @@ public final class CueEngine {
         let oldControl = max(restored, remap(controlFrontier, from: snapshot, to: incoming))
         snapshot = incoming
         controlFrontier = incoming.count
+        questionMarkEnd = transcript.lastIndex(where: { $0 == "？" || $0 == "?" }).map {
+            CueText.normalized(String(transcript[...$0])).count
+        } ?? 0
 
         let restartWords = Array("从头再讲一遍")
         if let range = lastOccurrence(restartWords, in: incoming), range.upperBound > oldControl {
@@ -185,19 +203,26 @@ public final class CueEngine {
             return
         }
 
-        if secondarySource != nil, followSecondary() { return }
+        var returned: CueAlignment.Match?
+        if readingSecondary {
+            returned = followSecondary()
+            if readingSecondary { return }
+        }
         // Only the current and two following main cards can advance in one callback.
         for _ in 0..<3 {
-            guard let match = mainMatch() else {
+            let located = returned ?? (locatingMain ? mainReturn()?.match : nil)
+            returned = nil
+            guard let match = located ?? mainMatch() else {
                 if reanchorNext() { continue }
                 routeUnmatched()
                 return
             }
-            if !isClear(match, from: progress.mainOffset), !isAdjacent(match, from: progress.mainOffset) {
+            if located == nil, !isClear(match, from: progress.mainOffset), !isAdjacent(match, from: progress.mainOffset) {
                 if reanchorNext() { continue }
                 if routeUnmatched() || !match.completed { return }
             }
             consumed = match.speechEnd
+            locatingMain = false
             progress.mainOffset = match.offset
             mainEvidence = match.evidence
             canReacquire = true
@@ -220,30 +245,49 @@ public final class CueEngine {
     }
 
     private func openSecondary(_ source: SideSource) {
-        switch source {
-        case let .paragraph(index): secondaryTarget = main[index]
-        case let .faq(id):
-            guard let entry = questions[id] else { return }
-            secondaryTarget = Array(CueText.normalized(entry.answer))
+        if displayedSource != source {
+            switch source {
+            case let .paragraph(index): secondaryTarget = main[index]
+            case let .faq(id):
+                guard let entry = questions[id] else { return }
+                secondaryTarget = Array(CueText.normalized(entry.answer))
+            }
+            displayedSource = source
+            displayedSecondaryOffset = 0
+            secondaryEvidence = []
+            secondaryAnchors = nil
+        } else if displayedSecondaryOffset == secondaryTarget.count {
+            displayedSecondaryOffset = 0
+            secondaryEvidence = []
         }
-        secondarySource = source
-        secondaryOffset = 0
-        secondaryEvidence = []
+        locatingSecondary = true
+        readingSecondary = true
+        locatingMain = false
         paragraphLead = []
         notice = nil
     }
 
     private func clearSecondary() {
-        secondarySource = nil
-        secondaryTarget = []
-        secondaryOffset = 0
-        secondaryEvidence = []
+        if readingSecondary { locatingMain = true }
+        readingSecondary = false
         paragraphLead = []
+    }
+
+    private func recordSecondary(_ match: CueAlignment.Match) {
+        locatingSecondary = false
+        consumed = match.speechEnd
+        displayedSecondaryOffset = match.offset
+        secondaryEvidence = match.evidence
+        paragraphLead = []
+        canReacquire = true
+        if match.completed { clearSecondary() }
     }
 
     private func increment(_ value: Int) -> Int { value == Int.max ? value : value + 1 }
 
     private func advanceMain() {
+        locatingMain = false
+        mainAnchors = nil
         guard !main.isEmpty else { return }
         progress.mainOffset = 0
         mainEvidence = []
@@ -306,68 +350,111 @@ public final class CueEngine {
         return (length >= 2 || match.completed) && match.speechEnd - consumed == length
     }
 
-    private func resumesMain() -> Bool {
-        guard let match = mainMatch() else { return false }
-        if isClear(match, from: progress.mainOffset) { return true }
-        guard match.completed else { return false }
-        if match.offset - progress.mainOffset >= 2, isAdjacent(match, from: progress.mainOffset) { return true }
-        // The final word alone is ambiguous. The next card's literal opening confirms the return.
+    private struct Located {
+        var start: Int
+        var match: CueAlignment.Match
+    }
+
+    /// Index just the selected source. A repeated seed needs enough surrounding literal speech
+    /// to identify a single position. Both indices count normalized Characters.
+    private struct AnchorIndex {
+        let target: [Character]
+        private var ends: [ArraySlice<Character>: [Int]] = [:]
+
+        init(_ target: [Character]) {
+            self.target = target
+            guard target.count >= 4 else { return }
+            for end in 4...target.count {
+                ends[target[(end - 4)..<end], default: []].append(end)
+            }
+        }
+
+        func locate(_ speech: [Character], from lower: Int, minimum: Int) -> Located? {
+            let from = max(lower, speech.count - 320)
+            guard speech.count - from >= minimum else { return nil }
+            for end in stride(from: speech.count, through: from + minimum, by: -1) {
+                guard let candidates = ends[speech[(end - 4)..<end]], candidates.count <= 128 else { continue }
+                var best = 0
+                var position: Int?
+                for candidate in candidates {
+                    var length = 4
+                    while length < min(candidate, end - from), target[candidate - length - 1] == speech[end - length - 1] {
+                        length += 1
+                    }
+                    if length > best { best = length; position = candidate }
+                    else if length == best { position = nil }
+                }
+                guard best >= minimum, let offset = position else { continue }
+                let evidence = Array(speech[(end - min(best, 6))..<end])
+                let exact = CueAlignment.Match(offset: offset, speechEnd: end, completed: offset == target.count,
+                                               evidence: evidence)
+                let rest = CueAlignment.match(target, offset: offset, evidence: evidence, speech: speech,
+                                              consumed: end, canReacquire: false)
+                return Located(start: end - best, match: rest ?? exact)
+            }
+            return nil
+        }
+    }
+
+    private func mainReturn() -> Located? {
+        guard !main.isEmpty, consumed < snapshot.count else { return nil }
+        let target = main[progress.mainIndex]
+        if mainAnchors == nil { mainAnchors = AnchorIndex(target) }
+        let exact = mainAnchors?.locate(snapshot, from: consumed, minimum: 6)
+        let offset = progress.mainOffset
+        guard let near = CueAlignment.match(target, offset: offset, evidence: mainEvidence, speech: snapshot,
+                                            consumed: consumed, canReacquire: false) else { return exact }
+        if let exact = exact, exact.match.speechEnd >= near.speechEnd { return exact }
         let next = (progress.mainIndex + 1) % main.count
         let opening = main[next].prefix(4)
-        return opening.count == 4 && snapshot[match.speechEnd...].starts(with: opening)
+        let followedByNext = opening.count == 4 && snapshot[near.speechEnd...].starts(with: opening)
+        let adjacentEnd = near.offset - offset >= 2 && isAdjacent(near, from: offset)
+        guard isClear(near, from: offset) || (near.completed && (adjacentEnd || followedByNext)) else { return exact }
+        return Located(start: max(consumed, near.speechEnd - (near.offset - offset)), match: near)
     }
 
-    /// Return false to give the remaining speech to the main reader in this same callback.
-    private func followSecondary() -> Bool {
-        guard consumed < snapshot.count else { return true }
-        if resumesMain() { clearSecondary(); return false }
-        guard let match = secondaryMatch() else {
-            if keepMainTopic(through: snapshot.count) { clearSecondary(); return false }
-            return true
+    private func followSecondary() -> CueAlignment.Match? {
+        guard consumed < snapshot.count else { return nil }
+        if let main = mainReturn() {
+            // One callback can contain the end of an answer and a different main sentence.
+            if let prefix = secondaryMatch(through: main.start) { recordSecondary(prefix) }
+            clearSecondary()
+            return main.match
         }
-        if !isClear(match, from: secondaryOffset), !main.isEmpty,
-           main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: snapshot[consumed...]) {
-            // Let this short shared prefix grow on the next partial before either card spends it.
-            return true
+        if let match = secondaryMatch(through: snapshot.count) {
+            if !isClear(match, from: secondaryOffset), !main.isEmpty,
+               main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: snapshot[consumed...]) {
+                return nil
+            }
+            if keepMainTopic(through: match.speechEnd) {
+                clearSecondary()
+                return nil
+            }
+            recordSecondary(match)
         }
-        if keepMainTopic(through: match.speechEnd) { clearSecondary(); return false }
-        consumed = match.speechEnd
-        secondaryOffset = match.offset
-        secondaryEvidence = match.evidence
-        paragraphLead = []
-        canReacquire = true
-        if match.completed { clearSecondary(); return false }
-        if consumed < snapshot.count, resumesMain() { clearSecondary(); return false }
-        return true
+        if keepMainTopic(through: snapshot.count) { clearSecondary() }
+        return nil
     }
 
-    private func secondaryMatch() -> CueAlignment.Match? {
-        if paragraphLead.isEmpty {
-            return align(secondaryTarget, offset: secondaryOffset, evidence: secondaryEvidence)
+    private func secondaryMatch(through end: Int) -> CueAlignment.Match? {
+        guard consumed < end else { return nil }
+        let start = max(consumed, end - 320)
+        let speech = paragraphLead + snapshot[start..<end]
+        let minimum = paragraphLead.isEmpty ? 6 : 4
+        var result = CueAlignment.match(secondaryTarget, offset: displayedSecondaryOffset, evidence: secondaryEvidence,
+                                        speech: speech, consumed: 0, canReacquire: canReacquire)
+        if !paragraphLead.isEmpty || locatingSecondary {
+            if let literal = secondaryPosition(in: speech, minimum: minimum),
+               literal.speechEnd >= (result?.speechEnd ?? 0) { result = literal }
         }
-        // The index may recognize a paragraph before the aligner has a distinctive literal anchor.
-        let start = max(consumed, snapshot.count - 320)
-        let speech = paragraphLead + snapshot[start...]
-        guard var match = paragraphPosition(in: speech), match.speechEnd > paragraphLead.count else { return nil }
+        guard var match = result, match.speechEnd > paragraphLead.count else { return nil }
         match.speechEnd = start + match.speechEnd - paragraphLead.count
         return match
     }
 
-    private func paragraphPosition(in speech: [Character]) -> CueAlignment.Match? {
-        if let match = CueAlignment.match(secondaryTarget, offset: 0, evidence: [], speech: speech,
-                                          consumed: 0, canReacquire: true) { return match }
-        // Only the selected paragraph can use a unique literal anchor beyond the normal main window.
-        let length = min(8, speech.count)
-        guard length >= 4, secondaryTarget.count >= length else { return nil }
-        let anchor = speech.suffix(length)
-        var location: Int?
-        for start in 0...(secondaryTarget.count - length) where secondaryTarget[start..<(start + length)].elementsEqual(anchor) {
-            if location != nil { return nil }
-            location = start
-        }
-        guard let location = location else { return nil }
-        return CueAlignment.match(secondaryTarget, offset: location, evidence: [], speech: speech,
-                                  consumed: speech.count - length, canReacquire: false)
+    private func secondaryPosition(in speech: [Character], minimum: Int) -> CueAlignment.Match? {
+        if secondaryAnchors == nil { secondaryAnchors = AnchorIndex(secondaryTarget) }
+        return secondaryAnchors?.locate(speech, from: 0, minimum: minimum)?.match
     }
 
     private func keepMainTopic(through end: Int, startingAt lowerBound: Int = 0) -> Bool {
@@ -379,8 +466,8 @@ public final class CueEngine {
     }
 
     @discardableResult
-    private func routeUnmatched() -> Bool {
-        let start = max(consumed, mainTopicEnd, snapshot.count - 320)
+    private func routeUnmatched(startingAt lowerBound: Int = 0) -> Bool {
+        let start = max(consumed, mainTopicEnd, lowerBound, snapshot.count - 320)
         guard start < snapshot.count else { return false }
         let speech = Array(snapshot[start...])
         // The aligner needs four characters to start. A shorter literal partial is still narration.
@@ -392,13 +479,36 @@ public final class CueEngine {
         let cue = ["有人问", "观众问", "请问"].compactMap {
             lastOccurrence(Array($0), in: speech)
         }.max { $0.lowerBound < $1.lowerBound }
+        let markedEnd: Int?
+        if questionMarkEnd > start { markedEnd = questionMarkEnd - start }
+        else { markedEnd = speech.firstIndex(where: { $0 == "吗" || $0 == "呢" }).map { $0 + 1 } }
+        let query = Array(speech.prefix(markedEnd ?? speech.count))
         var source: SideSource?
-        if let cue = cue {
-            let phrase = Array(speech[cue.lowerBound...])
+        if let cue = cue, cue.upperBound <= query.count {
+            let phrase = Array(query[cue.lowerBound...])
             if !main.isEmpty, lastOccurrence(phrase, in: main[progress.mainIndex]) != nil { return false }
-            source = sideIndex.match(String(speech[cue.upperBound...]), excludingMain: progress.mainIndex, faqOnly: true)
+            source = sideIndex.match(String(query[cue.upperBound...]), excludingMain: progress.mainIndex, faqOnly: true)
         }
-        if source == nil { source = sideIndex.match(String(speech), excludingMain: progress.mainIndex) }
+        if source == nil { source = sideIndex.match(String(query), excludingMain: progress.mainIndex) }
+        if source == nil, let end = markedEnd, end < speech.count,
+           routeUnmatched(startingAt: start + end) { return true }
+        let questionEnd = source.flatMap { normalizedQuestion(for: $0) }.flatMap { lastOccurrence($0, in: query)?.upperBound }
+        let spoken = String(speech)
+        let topic = ["说一下", "聊一下", "讲一下", "谈一下", "介绍一下", "聊聊", "讲讲", "谈谈", "说说"].contains { spoken.hasPrefix($0) }
+        let parked = displayedSource != nil && displayedSource != .paragraph(progress.mainIndex) &&
+            displayedSecondaryOffset < secondaryTarget.count
+        if source != nil || parked {
+            if keepMainTopic(through: start + query.count, startingAt: start + (cue?.upperBound ?? 0)) { return true }
+        }
+        if parked, cue == nil, markedEnd == nil, !topic, let previous = displayedSource,
+           let match = secondaryPosition(in: speech, minimum: 6),
+           questionEnd == nil {
+            openSecondary(previous)
+            var placed = match
+            placed.speechEnd += start
+            recordSecondary(placed)
+            return true
+        }
         guard let source = source else {
             let explicitQuestion = cue.map { speech.count - $0.upperBound >= 4 } ?? false
             let directQuestion = speech.count >= 4 && (speech.last == "吗" || speech.last == "么")
@@ -407,22 +517,36 @@ public final class CueEngine {
             }
             return false
         }
-        if keepMainTopic(through: snapshot.count, startingAt: start + (cue?.upperBound ?? 0)) { return true }
-        openSecondary(source)
-        // A spoken passage can position its own paragraph. A question never positions its answer.
-        if case .paragraph = source {
-            if let match = paragraphPosition(in: speech) {
-                if !match.completed {
-                    secondaryOffset = match.offset
-                    secondaryEvidence = match.evidence
-                }
-            } else {
-                paragraphLead = Array(speech.suffix(7))
-            }
+        let retained = displayedSource == source
+        if retained, displayedSecondaryOffset == secondaryTarget.count, !topic,
+           markedEnd == nil, questionEnd == nil, let old = secondaryPosition(in: speech, minimum: 6), old.completed {
+            consumed = start + old.speechEnd
+            return true
         }
-        consumed = snapshot.count
+        openSecondary(source)
         canReacquire = true
+        switch source {
+        case .paragraph:
+            consumed = start
+            if !topic, let match = secondaryPosition(in: speech, minimum: retained ? 6 : 4) {
+                var placed = match
+                placed.speechEnd += start
+                recordSecondary(placed)
+            } else {
+                consumed = snapshot.count
+                if !topic { paragraphLead = Array(speech.suffix(7)) }
+            }
+        case .faq:
+            // Spend the question separately, even when it repeats the opening words of the answer.
+            consumed = start + (markedEnd ?? questionEnd ?? speech.count)
+            if let match = secondaryMatch(through: snapshot.count) { recordSecondary(match) }
+        }
         return true
+    }
+
+    private func normalizedQuestion(for source: SideSource) -> [Character]? {
+        guard case let .faq(id) = source, let entry = questions[id] else { return nil }
+        return Array(CueText.normalized(entry.question))
     }
 
     private func align(_ target: [Character], offset: Int, evidence: [Character]) -> CueAlignment.Match? {

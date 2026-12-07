@@ -102,12 +102,106 @@ final class FollowReadingScreenTests: XCTestCase {
         XCTAssertTrue(moved)
         XCTAssertEqual(model.progress, saved)
         XCTAssertEqual(model.secondaryCard?.text, answer)
+        let sidePosition = model.secondaryOffset
         spoken += continuation
         deliver(spoken, segment)
-        let returned = await eventually { model.secondaryCard == nil && model.progress.mainOffset > saved.mainOffset }
+        let returned = await eventually { !model.isReadingSecondary && model.progress.mainOffset > saved.mainOffset }
         XCTAssertTrue(returned)
+        XCTAssertEqual(model.secondaryCard?.text, answer)
+        XCTAssertEqual(model.secondaryOffset, sidePosition)
+        XCTAssertTrue(scroll(in: screen.view, identifier: "livecue.secondaryCards") === two)
         XCTAssertEqual(model.cards.first?.text, main)
         XCTAssertEqual(model.progress.mainIndex, 0)
+    }
+
+    func testReturnToEarlierSpokenLineParksSecondPaneUntilDifferentPassageIsSpoken() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel(libraryDirectory: directory)
+        defer {
+            model.pauseAndSave()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let lead = String(repeating: "走进展厅可以看到左侧的橱窗。", count: 8)
+        let anchor = "青铜镜背刻着一只展翅的白鹤。"
+        let bridge = String(repeating: "继续往前走就能看到展厅的出口。", count: 8)
+        let main = lead + anchor + bridge + "出口处摆着下一场展览的宣传册。"
+        let other = String(repeating: "夜空中的星星各有自己的运行轨道。", count: 10)
+        let otherAnchor = "银河中央有一颗特别明亮的蓝色巨星。"
+        let sidePassage = other + otherAnchor + "旁边是红色的星云。"
+        let faq = FAQEntry(question: "纪念邮戳在哪里盖？", keywords: ["邮戳"],
+                           answer: String(repeating: "领取时先出示票根，再把明信片放到工作人员面前。", count: 7))
+        model.upsert(ScriptDocument(title: "展览", mainText: main + "\n\n" + sidePassage, questions: [faq]))
+        let screen = UIHostingController(rootView: PrompterView(model: model))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = screen
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let mounted = await eventually { self.scroll(in: screen.view, identifier: "livecue.mainCards") != nil }
+        XCTAssertTrue(mounted)
+        let first = try XCTUnwrap(scroll(in: screen.view, identifier: "livecue.mainCards"))
+        let emptyStateMainFrame = first.convert(first.bounds, to: window)
+        XCTAssertLessThan(emptyStateMainFrame.height, window.bounds.height * 0.55)
+        let deliver = try XCTUnwrap(model.speech.onTranscript)
+        let segment = UUID()
+        let before = CueText.normalized(lead + anchor + bridge)
+        for length in stride(from: 32, to: before.count, by: 32) { deliver(String(before.prefix(length)), segment) }
+        deliver(before, segment)
+        XCTAssertEqual(model.progress.mainOffset, before.count)
+        var transcript = before + faq.question
+        deliver(transcript, segment)
+        let sideShown = await eventually { self.scroll(in: screen.view, identifier: "livecue.secondaryCards")?.cardViews.first?.card.text == faq.answer }
+        XCTAssertTrue(sideShown)
+        let side = try XCTUnwrap(scroll(in: screen.view, identifier: "livecue.secondaryCards"))
+        transcript += String(CueText.normalized(faq.answer).prefix(68))
+        deliver(transcript, segment)
+        func lineY(_ pane: ReadingCardsScrollView, _ offset: Int) -> CGFloat {
+            guard let card = pane.cardViews.first else { return -1 }
+            let line = card.readingLineRect(normalizedOffset: offset)
+            return min(max(0, pane.contentSize.height - pane.bounds.height), max(0, card.frame.minY + line.minY - pane.bounds.height / 3))
+        }
+        let scrolled = await eventually { model.secondaryOffset > 0 && side.contentOffset.y > 0 && abs(side.contentOffset.y - lineY(side, model.secondaryOffset)) < 2 }
+        XCTAssertTrue(scrolled)
+        let sideY = side.contentOffset.y
+        let sideOffset = model.secondaryOffset
+        let beforeFrame = first.convert(first.bounds, to: window)
+        XCTAssertEqual(beforeFrame, emptyStateMainFrame)
+        first.scrollViewWillBeginDragging(first)
+        first.setContentOffset(.zero, animated: false)
+        let paused = await eventually { first.isFollowPaused }
+        XCTAssertTrue(paused)
+
+        transcript += anchor
+        deliver(transcript, segment)
+        let backAt = CueText.normalized(lead + anchor).count
+        let located = await eventually {
+            !model.isReadingSecondary && model.progress.mainOffset == backAt &&
+                !first.isFollowPaused && abs(first.contentOffset.y - lineY(first, backAt)) < 2
+        }
+        XCTAssertTrue(located, "Returning by voice must move the main viewport to the spoken earlier line")
+        XCTAssertGreaterThan(first.contentOffset.y, 0)
+        XCTAssertEqual(model.secondaryOffset, sideOffset)
+        XCTAssertEqual(side.contentOffset.y, sideY, accuracy: 1)
+        XCTAssertEqual(first.convert(first.bounds, to: window), beforeFrame)
+        XCTAssertTrue(scroll(in: screen.view, identifier: "livecue.secondaryCards") === side)
+        transcript += String(CueText.normalized(bridge).prefix(12))
+        deliver(transcript, segment)
+        XCTAssertEqual(model.progress.mainOffset, backAt + 12)
+        XCTAssertEqual(model.secondaryCard?.text, faq.answer)
+        XCTAssertEqual(side.contentOffset.y, sideY, accuracy: 1)
+
+        transcript += otherAnchor
+        deliver(transcript, segment)
+        let newOffset = CueText.normalized(other + otherAnchor).count
+        let replaced = await eventually {
+            guard let pane = self.scroll(in: screen.view, identifier: "livecue.secondaryCards"),
+                  pane.cardViews.first?.card.text == sidePassage else { return false }
+            return model.isReadingSecondary && model.secondaryOffset == newOffset &&
+                abs(pane.contentOffset.y - lineY(pane, newOffset)) < 2
+        }
+        XCTAssertTrue(replaced, "A different passage should open at the line that was actually spoken")
     }
 
     private func scroll(in view: UIView, identifier: String? = nil) -> ReadingCardsScrollView? {

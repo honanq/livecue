@@ -161,10 +161,22 @@ final class ReadingCardView: UIView {
 
     /// TextKit's actual wrapped line, in this card's coordinate space.
     func readingLineRect(normalizedOffset: Int) -> CGRect {
+        readingLineRect(utf16: sourceMap.readingUTF16Offset(normalizedOffset))
+    }
+
+    func character(atY y: CGFloat) -> Int? {
+        let manager = textView.layoutManager
+        manager.ensureLayout(for: textView.textContainer)
+        guard manager.numberOfGlyphs > 0 else { return nil }
+        let point = CGPoint(x: 0, y: max(0, y - textView.frame.minY))
+        let glyph = manager.glyphIndex(for: point, in: textView.textContainer)
+        return manager.characterIndexForGlyph(at: min(glyph, manager.numberOfGlyphs - 1))
+    }
+
+    func readingLineRect(utf16: Int) -> CGRect {
         let manager = textView.layoutManager
         manager.ensureLayout(for: textView.textContainer)
         guard manager.numberOfGlyphs > 0 else { return CGRect(x: 24, y: 24, width: 1, height: fontSize) }
-        let utf16 = sourceMap.readingUTF16Offset(normalizedOffset)
         let glyph: Int
         if utf16 >= textView.textStorage.length {
             glyph = manager.numberOfGlyphs - 1
@@ -189,6 +201,9 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     private var readingOffset = 0
     private var pendingCardTop = false
     private var forceFollow = false
+    private var positionImmediately = false
+    private var animatingFollow = false
+    private var manualAnchor: (card: ReadingCardView, utf16: Int, distance: CGFloat)?
     private var lastSize = CGSize.zero
     private var lastLine: CGRect?
     private var lastFontSize: CGFloat = 0
@@ -212,17 +227,29 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let firstChanged = self.cards.first?.id != deck.first?.id
         let revisionChanged = self.followRevision != followRevision
         let resumed = !self.followEnabled && followEnabled
-        if revisionChanged || resumed { isFollowPaused = false }
-        if isParked && !self.isParked && !isTracking && !isDragging && !isDecelerating {
-            setContentOffset(contentOffset, animated: false)
+        let parking = !self.isParked && isParked
+        let activating = self.isParked && !isParked
+        let size = CGFloat(fontSize.isFinite ? max(12, min(96, fontSize)) : 32)
+        if lastFontSize != size { rememberManualLine() }
+        if activating || resumed || revisionChanged {
+            isFollowPaused = false
+            manualAnchor = nil
         }
-        if self.isParked && !isParked { forceFollow = true }
+        if firstChanged { manualAnchor = nil }
+        if !isTracking, !isDragging, (parking && animatingFollow) || (activating && (animatingFollow || isDecelerating)) {
+            stopNativeScroll()
+            forceFollow = true
+        }
+        // Capture the final offset delivered with a route change. Parked publications don't advance it.
+        if !isParked || !self.isParked || firstChanged {
+            readingOffset = deck.first?.isAnswer == true ? activeOffset : mainOffset
+        }
         self.isParked = isParked
-        self.followEnabled = followEnabled
+        self.followEnabled = followEnabled || activating
         self.followRevision = followRevision
         self.reduceMotion = reduceMotion
-        let size = CGFloat(fontSize.isFinite ? max(12, min(96, fontSize)) : 32)
-        forceFollow = forceFollow || revisionChanged || resumed || lastFontSize != size || self.cards != deck
+        forceFollow = forceFollow || activating || revisionChanged || resumed || lastFontSize != size
+        positionImmediately = positionImmediately || firstChanged || activating || parking
         lastFontSize = size
         pendingCardTop = pendingCardTop || firstChanged
         if self.cards != deck {
@@ -239,14 +266,14 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let mainIndex = deck.firstIndex(where: { !$0.isAnswer })
         for (index, view) in cardViews.enumerated() {
             let offset: Int
-            if view.card.isAnswer {
-                offset = index == 0 && activeAnswerID != nil ? activeOffset : 0
+            if index == 0 {
+                // A displayed FAQ retains its own read prefix after its active routing ID clears.
+                offset = view.card.isAnswer && deck.count > 1 && activeAnswerID == nil ? 0 : readingOffset
             } else {
                 offset = index == mainIndex ? mainOffset : 0
             }
             view.apply(fontSize: size, isCurrent: index == 0, normalizedOffset: offset)
         }
-        readingOffset = deck.first?.isAnswer == true ? activeOffset : mainOffset
         setNeedsLayout()
         layoutIfNeeded()
     }
@@ -255,7 +282,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
         if lastSize != bounds.size {
-            // Parked text keeps its vertical position unless a width change rewraps the lines.
+            if lastSize.width != bounds.width { rememberManualLine() }
             if !isParked || lastSize.width != bounds.width { forceFollow = true }
             lastSize = bounds.size
         }
@@ -271,6 +298,13 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let size = CGSize(width: bounds.width, height: height)
         if contentSize != size { contentSize = size }
         guard !isTracking, !isDragging, !isDecelerating else { return }
+        defer { positionImmediately = false }
+        if let anchor = manualAnchor {
+            manualAnchor = nil
+            let line = anchor.card.readingLineRect(utf16: anchor.utf16)
+            move(to: anchor.card.frame.minY + line.minY + anchor.distance - bounds.height / 3, immediately: true)
+            return
+        }
         if pendingCardTop {
             pendingCardTop = false
             lastLine = nil
@@ -288,15 +322,40 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         move(to: line.minY - bounds.height / 3)
     }
 
-    private func move(to y: CGFloat) {
+    private func rememberManualLine() {
+        guard manualAnchor == nil, !followEnabled || isFollowPaused,
+              !isTracking, !isDragging, !isDecelerating, lastSize != .zero else { return }
+        let guide = contentOffset.y + lastSize.height / 3
+        guard let card = cardViews.first(where: { $0.frame.maxY >= guide }) ?? cardViews.last,
+              let utf16 = card.character(atY: guide - card.frame.minY) else { return }
+        let lineY = card.frame.minY + card.readingLineRect(utf16: utf16).minY
+        manualAnchor = (card, utf16, guide - lineY)
+    }
+
+    private func stopNativeScroll() {
+        if #available(iOS 17.4, *) {
+            stopScrollingAndZooming()
+        } else {
+            setContentOffset(contentOffset, animated: false)
+        }
+        animatingFollow = false
+    }
+
+    private func move(to y: CGFloat, immediately: Bool = false) {
         let maximum = max(0, contentSize.height - bounds.height)
         let target = CGPoint(x: 0, y: min(maximum, max(0, y)))
         guard abs(contentOffset.y - target.y) > 0.5 || contentOffset.x != 0 else { return }
-        // UIScrollView's short native animation is interruptible; no timer or scroll-per-letter loop.
-        setContentOffset(target, animated: !isParked && !reduceMotion && window != nil)
+        animatingFollow = !immediately && !positionImmediately && !isParked && !reduceMotion && window != nil
+        setContentOffset(target, animated: animatingFollow)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        animatingFollow = false
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        animatingFollow = false
+        manualAnchor = nil
         setContentOffset(contentOffset, animated: false)
         guard !isFollowPaused else { return }
         isFollowPaused = true

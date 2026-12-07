@@ -8,9 +8,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var documents: [ScriptDocument] = []
     @Published private(set) var selectedID: UUID?
     @Published private(set) var cards: [CueCard] = []
-    @Published private(set) var activeAnswerID: UUID?
     @Published private(set) var notice: String?
     @Published private(set) var progress = CueProgress()
+    @Published private(set) var isReadingSecondary = false
     @Published private(set) var secondaryCard: CueCard?
     @Published private(set) var secondaryOffset = 0
     @Published private(set) var lastMatchAt: Date?
@@ -82,7 +82,8 @@ final class AppModel: ObservableObject {
         speech.onTranscript = { [weak self] text, segment in
             guard let self, let engine = self.engine else { return }
             engine.ingest(text, segmentID: segment)
-            if self.progress != engine.progress || self.secondaryOffset != engine.secondaryOffset || self.secondaryCard?.id != engine.secondaryCard?.id {
+            if self.progress != engine.progress || self.isReadingSecondary != (engine.secondaryCard != nil)
+                || self.secondaryOffset != engine.displayedSecondaryOffset || self.secondaryCard != engine.displayedSecondaryCard {
                 self.lastMatchAt = Date()
             }
             self.refresh()
@@ -186,10 +187,12 @@ final class AppModel: ObservableObject {
     private func refresh() {
         let updated = engine?.mainCards(count: batchSize) ?? []
         if cards != updated { cards = updated }
-        if secondaryCard != engine?.secondaryCard { secondaryCard = engine?.secondaryCard }
-        let offset = engine?.secondaryOffset ?? 0
+        let readingSecondary = engine?.secondaryCard != nil
+        if isReadingSecondary != readingSecondary { isReadingSecondary = readingSecondary }
+        let displayed = engine?.displayedSecondaryCard
+        if secondaryCard != displayed { secondaryCard = displayed }
+        let offset = engine?.displayedSecondaryOffset ?? 0
         if secondaryOffset != offset { secondaryOffset = offset }
-        if activeAnswerID != engine?.activeAnswerID { activeAnswerID = engine?.activeAnswerID }
         if notice != engine?.notice { notice = engine?.notice }
         let newProgress = engine?.progress ?? CueProgress()
         if progress != newProgress { progress = newProgress }
