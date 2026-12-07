@@ -6,6 +6,16 @@ public struct FAQEntry: Codable, Equatable, Identifiable {
     public var keywords: [String]
     public var answer: String
 
+    /// Old documents may contain several aliases in a single keyword field.
+    public var searchKeywords: [String] {
+        keywords.flatMap { Self.keywordFields($0) }.filter { !$0.isEmpty }
+    }
+
+    public static func keywordFields(_ text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ",，、;；"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
     public init(id: UUID = UUID(), question: String, keywords: [String] = [], answer: String) {
         self.id = id
         self.question = question

@@ -3,63 +3,80 @@ import CueCore
 
 struct ListeningDock: View {
     @ObservedObject var speech: SpeechListener
-    var toggle: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.verticalSizeClass) private var verticalSize
-    private var compact: Bool { verticalSize == .compact }
-    private let profile: [CGFloat] = [0.24, 0.46, 0.72, 0.50, 1, 0.68, 0.38, 0.85, 0.56, 0.32, 0.64]
+    let canNavigate: Bool
+    let hasSecondary: Bool
+    let previous: () -> Void
+    let next: () -> Void
+    let questions: () -> Void
+    let restart: () -> Void
+    let toggle: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             if let message = speech.message {
-                HStack(alignment: .top) {
+                HStack {
                     Text(verbatim: message).font(.footnote).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     Button { speech.clearMessage() } label: {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }.accessibilityLabel("关闭麦克风提示")
-                }.foregroundStyle(.secondary).padding(.horizontal, 22)
+                }.foregroundStyle(.secondary).padding(.horizontal, 18)
             }
-            HStack(spacing: 22) {
-                meter.flipsForRightToLeftLayoutDirection(false)
+            HStack(spacing: 2) {
+                action("答疑", symbol: "bubble.left.and.bubble.right", perform: questions)
+                Spacer(minLength: 0)
+                action("上一段", symbol: "backward.end.fill", perform: previous)
                 Button(action: toggle) {
-                    ZStack {
-                        Circle().fill(CueTheme.accent.opacity(0.08)).frame(width: compact ? 56 : 86, height: compact ? 56 : 86)
-                            .scaleEffect(speech.isListening && !reduceMotion ? 1 + CGFloat(speech.level) * 0.06 : 1)
-                        Circle().fill(CueTheme.accent).frame(width: compact ? 48 : 70, height: compact ? 48 : 70)
+                    HStack(spacing: 6) {
                         if speech.isStarting {
-                            ProgressView().tint(.white)
+                            ProgressView().controlSize(.small).tint(.white)
                         } else {
                             Image(systemName: speech.isListening ? "pause.fill" : "mic.fill")
-                                .font(.system(size: 27, weight: .semibold)).foregroundStyle(.white)
                         }
+                        Text(speech.isStarting ? "取消" : (speech.isListening ? "暂停" : "收听"))
+                            .font(.subheadline.weight(.semibold)).lineLimit(1)
+                        meter
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                    .background(CueTheme.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(speech.isStarting ? "取消启动收听" : (speech.isListening ? "暂停收听" : "开始收听"))
-                meter.scaleEffect(x: -1, y: 1)
+                if hasSecondary {
+                    Button(action: next) {
+                        Text("回主线").font(.caption.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                    }
+                } else {
+                    action("下一段", symbol: "forward.end.fill", perform: next)
+                }
+                Spacer(minLength: 0)
+                action("从头开始", symbol: "arrow.counterclockwise", perform: restart)
             }
-            if !compact {
-                Text(speech.isStarting ? "正在连接麦克风" : (speech.isListening ? "正在收听 · 跟着你的节奏" : "轻点麦克风，开始跟读"))
-                    .font(.subheadline.weight(.medium))
-                Text("原文直出  ·  提前备好下一段")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            .frame(maxWidth: 540)
+            .padding(.horizontal, 12).padding(.vertical, 3)
         }
-        .padding(.top, 10).padding(.bottom, 16)
         .frame(maxWidth: .infinity)
         .background(CueTheme.background)
     }
 
+    private func action(_ label: String, symbol: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(Text(verbatim: label))
+        .disabled(!canNavigate)
+    }
+
     private var meter: some View {
-        HStack(spacing: 4) {
-            ForEach(profile.indices, id: \.self) { index in
-                Capsule().fill(CueTheme.accent.opacity(speech.isListening ? 0.55 : 0.15))
-                    .frame(width: 3, height: reduceMotion ? 5 : 5 + 27 * profile[index] * CGFloat(speech.level))
+        // Fixed bars show real input level without moving or pulsing the controls.
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(0..<5) { index in
+                Capsule().fill(.white.opacity(speech.isListening && speech.level > Float(index) / 5 ? 1 : 0.3))
+                    .frame(width: 2, height: CGFloat(4 + index * 3))
             }
         }
-        .frame(height: 34)
-        .animation(reduceMotion ? nil : .linear(duration: 0.08), value: speech.level)
+        .flipsForRightToLeftLayoutDirection(false)
         .accessibilityHidden(true)
     }
 }

@@ -11,6 +11,8 @@ struct ReadingCardsView: UIViewRepresentable {
     let activeAnswerID: UUID?
     let followEnabled: Bool
     let followRevision: Int
+    var isParked = false
+    var scrollIdentifier: String? = nil
     let onManualScroll: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -20,6 +22,7 @@ struct ReadingCardsView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: ReadingCardsScrollView, context: Context) {
+        view.accessibilityIdentifier = scrollIdentifier
         view.onManualScroll = onManualScroll
         view.apply(cards: cards, fontSize: fontSize, mainOffset: mainOffset,
                    activeOffset: activeOffset, activeAnswerID: activeAnswerID,
@@ -209,6 +212,10 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let revisionChanged = self.followRevision != followRevision
         let resumed = !self.followEnabled && followEnabled
         if revisionChanged || resumed { isFollowPaused = false }
+        if self.followEnabled && !followEnabled && !isTracking && !isDecelerating {
+            // Park any in-flight follow animation when the other pane takes over.
+            setContentOffset(contentOffset, animated: false)
+        }
         self.followEnabled = followEnabled
         self.followRevision = followRevision
         self.reduceMotion = reduceMotion
@@ -292,7 +299,10 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         isFollowPaused = true
         let callback = onManualScroll
         // Never synchronously publish SwiftUI state from UIKit layout/update work.
-        DispatchQueue.main.async { callback?() }
+        DispatchQueue.main.async { [weak self] in
+            guard self?.isFollowPaused == true else { return }
+            callback?()
+        }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

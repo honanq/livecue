@@ -68,8 +68,7 @@ public enum ScriptParser {
                 guard question != nil, !hasKeywords, !hasAnswer else {
                     throw fail(index, "K: 只能在 Q: 后、A: 前出现一次。")
                 }
-                keywords = String(line.body.dropFirst(2)).components(separatedBy: CharacterSet(charactersIn: ",，"))
-                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                keywords = FAQEntry.keywordFields(String(line.body.dropFirst(2))).filter { !$0.isEmpty }
                 hasKeywords = true
             } else if line.body.hasPrefix("A:") {
                 guard question != nil, !hasAnswer else { throw fail(index, "A: 必须跟在 Q: 后且不能重复。") }

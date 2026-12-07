@@ -11,7 +11,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var activeAnswerID: UUID?
     @Published private(set) var notice: String?
     @Published private(set) var progress = CueProgress()
-    @Published private(set) var activeOffset = 0
+    @Published private(set) var secondaryCard: CueCard?
+    @Published private(set) var secondaryOffset = 0
     @Published private(set) var lastMatchAt: Date?
     @Published var errorMessage: String?
     @Published var fontSize: Double = 30 {
@@ -81,7 +82,7 @@ final class AppModel: ObservableObject {
         speech.onTranscript = { [weak self] text, segment in
             guard let self, let engine = self.engine else { return }
             engine.ingest(text, segmentID: segment)
-            if self.progress != engine.progress || self.activeOffset != engine.activeOffset || self.activeAnswerID != engine.activeAnswerID {
+            if self.progress != engine.progress || self.secondaryOffset != engine.secondaryOffset || self.secondaryCard?.id != engine.secondaryCard?.id {
                 self.lastMatchAt = Date()
             }
             self.refresh()
@@ -114,11 +115,18 @@ final class AppModel: ObservableObject {
             $0.text.components(separatedBy: separators)
         }.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
             .filter { $0.count >= 2 }
-        let phrases = ["从头再讲一遍"] + scriptPhrases
-            + document.questions.flatMap { [$0.question] + $0.keywords }
+        let questions = document.questions.flatMap { [$0.question] + $0.searchKeywords }
+        var hints: [String] = ["从头再讲一遍"]
+        var seen = Set(hints)
+        // Give both the script and audience vocabulary room in the recognizer's limited list.
+        for index in 0..<max(scriptPhrases.count, questions.count) {
+            if index < questions.count, seen.insert(questions[index]).inserted { hints.append(questions[index]) }
+            if index < scriptPhrases.count, seen.insert(scriptPhrases[index]).inserted { hints.append(scriptPhrases[index]) }
+            if hints.count >= 80 { break }
+        }
         lastMatchAt = nil
         await speech.start(allowServerRecognition: allowServerRecognition,
-                           contextualStrings: Array(phrases.prefix(80)))
+                           contextualStrings: Array(hints.prefix(80)))
     }
 
     func select(_ id: UUID) {
@@ -176,14 +184,15 @@ final class AppModel: ObservableObject {
     }
 
     private func refresh() {
-        let updated = engine?.cards(count: batchSize) ?? []
+        let updated = engine?.mainCards(count: batchSize) ?? []
         if cards != updated { cards = updated }
+        if secondaryCard != engine?.secondaryCard { secondaryCard = engine?.secondaryCard }
+        let offset = engine?.secondaryOffset ?? 0
+        if secondaryOffset != offset { secondaryOffset = offset }
         if activeAnswerID != engine?.activeAnswerID { activeAnswerID = engine?.activeAnswerID }
         if notice != engine?.notice { notice = engine?.notice }
         let newProgress = engine?.progress ?? CueProgress()
-        let newOffset = engine?.activeOffset ?? 0
         if progress != newProgress { progress = newProgress }
-        if activeOffset != newOffset { activeOffset = newOffset }
         if let id = selectedID, savedProgress[id.uuidString] != newProgress {
             savedProgress[id.uuidString] = newProgress
             saveTask?.cancel()

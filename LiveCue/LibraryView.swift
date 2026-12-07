@@ -113,8 +113,7 @@ struct DocumentEditor: View {
                             TextField("观众可能问什么？", text: $entry.question, axis: .vertical)
                                 .font(.headline)
                             TextField("关键词，用逗号分隔", text: Binding(get: { entry.keywords.joined(separator: ", ") }, set: {
-                                entry.keywords = $0.replacingOccurrences(of: "，", with: ",")
-                                    .components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                                entry.keywords = FAQEntry.keywordFields($0)
                             }))
                             .font(.subheadline)
                             TextField("可以直接念的回答原文", text: $entry.answer, axis: .vertical)

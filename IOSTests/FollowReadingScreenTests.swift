@@ -45,10 +45,73 @@ final class FollowReadingScreenTests: XCTestCase {
         XCTAssertTrue(turned, "The next paragraph should be visible at its beginning")
     }
 
-    private func scroll(in view: UIView) -> ReadingCardsScrollView? {
-        if let result = view as? ReadingCardsScrollView { return result }
+    func testSpokenQuestionScrollsSecondPaneAndVoiceSwitchesBackMidAnswer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel(libraryDirectory: directory)
+        defer {
+            model.pauseAndSave()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let opening = "今天先看杯子的外观，"
+        let continuation = "拿起杯子就能看见透明刻度。"
+        let ending = "接下来我们看看盖子上的标记。"
+        let main = opening + continuation + ending
+        let answer = "关于清洗，" + String(repeating: "用干净的软布擦拭外壁，再把内胆取出来，分开晾干。", count: 8)
+        let faq = FAQEntry(question: "杯子可以怎样清洗？", keywords: ["清洗"], answer: answer)
+        model.upsert(ScriptDocument(title: "双卡", mainText: main + "\n\n另外一段主线原文。", questions: [faq]))
+        let screen = UIHostingController(rootView: PrompterView(model: model))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = screen
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let shown = await eventually { self.scroll(in: screen.view, identifier: "livecue.mainCards") != nil }
+        XCTAssertTrue(shown)
+        let deliver = try XCTUnwrap(model.speech.onTranscript)
+        let segment = UUID()
+        var spoken = opening
+        deliver(spoken, segment)
+        let saved = model.progress
+        XCTAssertEqual(saved.mainOffset, CueText.normalized(opening).count)
+        spoken += "这个要怎么清洗啊"
+        deliver(spoken, segment)
+        let dual = await eventually {
+            let mainView = self.scroll(in: screen.view, identifier: "livecue.mainCards")
+            let sideView = self.scroll(in: screen.view, identifier: "livecue.secondaryCards")
+            return mainView?.cardViews.first?.card.text == main && sideView?.cardViews.first?.card.text == answer
+        }
+        XCTAssertTrue(dual)
+        let one = try XCTUnwrap(scroll(in: screen.view, identifier: "livecue.mainCards"))
+        let two = try XCTUnwrap(scroll(in: screen.view, identifier: "livecue.secondaryCards"))
+        let firstFrame = one.convert(one.bounds, to: window), secondFrame = two.convert(two.bounds, to: window)
+        XCTAssertGreaterThan(firstFrame.height, 100)
+        XCTAssertGreaterThan(secondFrame.height, 100)
+        XCTAssertFalse(firstFrame.intersects(secondFrame))
+        XCTAssertGreaterThan(firstFrame.height + secondFrame.height, window.bounds.height * 0.6,
+                             "Both reading areas together should occupy most of a portrait phone")
+        let answerReading = CueText.normalized(answer)
+            .replacingOccurrences(of: "干净的软布", with: "干净抹布")
+            .replacingOccurrences(of: "擦拭外壁", with: "擦试外壁")
+        spoken += String(answerReading.prefix(55))
+        deliver(spoken, segment)
+        let moved = await eventually { two.contentOffset.y > 0 }
+        XCTAssertTrue(moved)
+        XCTAssertEqual(model.progress, saved)
+        XCTAssertEqual(model.secondaryCard?.text, answer)
+        spoken += continuation
+        deliver(spoken, segment)
+        let returned = await eventually { model.secondaryCard == nil && model.progress.mainOffset > saved.mainOffset }
+        XCTAssertTrue(returned)
+        XCTAssertEqual(model.cards.first?.text, main)
+        XCTAssertEqual(model.progress.mainIndex, 0)
+    }
+
+    private func scroll(in view: UIView, identifier: String? = nil) -> ReadingCardsScrollView? {
+        if let result = view as? ReadingCardsScrollView, identifier == nil || result.accessibilityIdentifier == identifier { return result }
         for child in view.subviews {
-            if let result = scroll(in: child) { return result }
+            if let result = scroll(in: child, identifier: identifier) { return result }
         }
         return nil
     }

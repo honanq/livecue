@@ -4,23 +4,44 @@ import Foundation
 public final class CueEngine {
     public let document: ScriptDocument
     public private(set) var progress: CueProgress
-    public private(set) var activeAnswerID: UUID?
+    public private(set) var secondaryOffset = 0
     public private(set) var notice: String?
 
-    /// Normalized source-character offset in the currently displayed main/FAQ card.
-    public var activeOffset: Int { activeAnswerID == nil ? progress.mainOffset : answerOffset }
+    public var activeAnswerID: UUID? {
+        if case let .faq(id)? = secondarySource { return id }
+        return nil
+    }
+
+    public var secondaryCard: CueCard? {
+        switch secondarySource {
+        case let .paragraph(index):
+            return CueCard(id: "side-\(document.id)-\(index)", text: paragraphs[index], isAnswer: false)
+        case let .faq(id):
+            guard let entry = questions[id] else { return nil }
+            return CueCard(id: "answer-\(id)", text: entry.answer, isAnswer: true)
+        case nil: return nil
+        }
+    }
+
+    /// Normalized source-character offset for legacy callers displaying the active card first.
+    public var activeOffset: Int { secondarySource == nil ? progress.mainOffset : secondaryOffset }
 
     private let paragraphs: [String]
     private let main: [[Character]]
-    private var answerOffset = 0
+    private let questions: [UUID: FAQEntry]
+    private let sideIndex: SideCueIndex
+    private var secondarySource: SideSource?
+    private var secondaryTarget: [Character] = []
+    private var secondaryEvidence: [Character] = []
+    private var paragraphLead: [Character] = []
     private var mainEvidence: [Character] = []
-    private var answerEvidence: [Character] = []
     private var segment: UUID?
     private var retiredSegments = Set<UUID>()
     private var snapshot: [Character] = []
     private var consumed = 0
     private var controlFrontier = 0
-    private var pendingQuestion = false
+    // Retain the confirmed prefix across an ASR rollback and its subsequent restoration.
+    private var retracted: ArraySlice<Character> = []
     private var canReacquire = true
 
     public init(document: ScriptDocument, progress: CueProgress = CueProgress()) {
@@ -29,6 +50,8 @@ public final class CueEngine {
         let normalized = rawParagraphs.map { Array(CueText.normalized($0)) }
         paragraphs = rawParagraphs
         main = normalized
+        sideIndex = SideCueIndex(document: document, paragraphs: rawParagraphs)
+        questions = Dictionary(document.questions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let index = min(max(0, progress.mainIndex), max(0, normalized.count - 1))
         let length = normalized.isEmpty ? 0 : normalized[index].count
         let savedOffset = min(max(0, progress.mainOffset), max(0, length - 1))
@@ -39,13 +62,17 @@ public final class CueEngine {
         }
     }
 
-    /// Count is clamped to 3...5. IDs distinguish repeated cards across loop boundaries.
+    /// Legacy deck with the active secondary card at the front.
     public func cards(count: Int) -> [CueCard] {
+        let deck = mainCards(count: count)
+        guard let secondaryCard = secondaryCard else { return deck }
+        return [secondaryCard] + deck.prefix(min(5, max(3, count)) - 1)
+    }
+
+    /// Count is clamped to 3...5. IDs distinguish repeated cards across loop boundaries.
+    public func mainCards(count: Int) -> [CueCard] {
         let count = min(5, max(3, count))
         var cards: [CueCard] = []
-        if let answer = activeAnswer {
-            cards.append(CueCard(id: "answer-\(answer.id)", text: answer.answer, isAnswer: true))
-        }
         guard !paragraphs.isEmpty else { return cards }
         var index = progress.mainIndex
         var cycle = progress.cycle
@@ -60,15 +87,14 @@ public final class CueEngine {
     }
 
     public func next() {
-        if activeAnswerID != nil { activeAnswerID = nil; answerOffset = 0 }
+        if secondarySource != nil { clearSecondary() }
         else { advanceMain() }
         notice = nil
         fence()
     }
 
     public func previous() {
-        activeAnswerID = nil
-        answerOffset = 0
+        clearSecondary()
         if !main.isEmpty {
             if progress.mainIndex > 0 { progress.mainIndex -= 1 }
             else if progress.cycle > 1 {
@@ -85,35 +111,31 @@ public final class CueEngine {
     public func restart() {
         progress = CueProgress()
         mainEvidence = []
-        activeAnswerID = nil
-        answerOffset = 0
+        clearSecondary()
         notice = nil
         fence()
     }
 
     public func answer(_ id: UUID) {
-        guard document.questions.contains(where: { $0.id == id }) else {
+        guard questions[id] != nil else {
             notice = "没有找到这条原文答案，请选择已有问答。"
             fence()
             return
         }
-        activeAnswerID = id
-        answerOffset = 0
-        answerEvidence = []
-        notice = nil
+        openSecondary(.faq(id))
         fence()
     }
 
     public func returnToMain() {
-        activeAnswerID = nil
-        answerOffset = 0
+        clearSecondary()
         notice = nil
         fence()
     }
 
     public func ask(_ question: String) {
-        if let entry = matchingFAQ(CueText.normalized(question)) { answer(entry.id) }
-        else {
+        if case let .faq(id)? = sideIndex.match(question, excludingMain: progress.mainIndex, faqOnly: true) {
+            answer(id)
+        } else {
             notice = "未找到可靠匹配的原文答案；可选择已有问答，或返回主线。"
             fence()
         }
@@ -130,20 +152,26 @@ public final class CueEngine {
             if let segment = segment { retiredSegments.insert(segment) }
             segment = segmentID
             canReacquire = true
-            consumed = 0
-            controlFrontier = 0
-            pendingQuestion = false
-            if !snapshot.isEmpty, incoming.starts(with: snapshot) {
-                consumed = snapshot.count
-                controlFrontier = snapshot.count
-                if incoming == snapshot { return }
-            } else {
+            if !incoming.starts(with: snapshot), !snapshot.starts(with: incoming),
+               retracted.isEmpty || !incoming.starts(with: retracted) {
                 snapshot = []
+                retracted = []
+                consumed = 0
+                controlFrontier = 0
             }
         }
         guard incoming != snapshot else { return }
-        consumed = remap(consumed, from: snapshot, to: incoming)
-        let oldControl = remap(controlFrontier, from: snapshot, to: incoming)
+        if incoming.count < consumed, snapshot.starts(with: incoming), consumed > retracted.count {
+            retracted = snapshot.prefix(consumed)
+        }
+        var restored = 0
+        if !retracted.isEmpty {
+            if retracted.starts(with: incoming) { restored = incoming.count }
+            else if incoming.starts(with: retracted) { restored = retracted.count; retracted = [] }
+            else { retracted = [] }
+        }
+        consumed = max(restored, remap(consumed, from: snapshot, to: incoming))
+        let oldControl = max(restored, remap(controlFrontier, from: snapshot, to: incoming))
         snapshot = incoming
         controlFrontier = incoming.count
 
@@ -153,48 +181,26 @@ public final class CueEngine {
             return
         }
 
-        let cue = ["有人问", "观众问", "请问"].compactMap {
-            lastOccurrence(Array($0), in: incoming)
-        }.max { $0.lowerBound < $1.lowerBound }
-        let canResumeMain = pendingQuestion && activeAnswerID == nil && !main.isEmpty &&
-            align(main[progress.mainIndex], offset: progress.mainOffset, evidence: mainEvidence) != nil
-        if let cue = cue, (cue.upperBound > oldControl || pendingQuestion),
-           !canResumeMain, !isScriptQuestion(incoming, cue: cue) {
-            if !pendingQuestion { consumed = incoming.count }
-            pendingQuestion = true
-            let question = String(incoming[cue.upperBound...])
-            if let entry = matchingFAQ(question) { answer(entry.id) }
-            else if question.count >= 4 {
-                notice = "未找到可靠匹配的原文答案；可选择已有问答，或返回主线。"
-            }
-            return
-        }
-        pendingQuestion = false
-        if canResumeMain { notice = nil }
-
-        if let answer = activeAnswer {
-            let target = Array(CueText.normalized(answer.answer))
-            guard let match = align(target, offset: answerOffset, evidence: answerEvidence) else { return }
-            consumed = match.speechEnd
-            answerOffset = match.offset
-            answerEvidence = match.evidence
-            guard match.completed else { return }
-            activeAnswerID = nil
-            answerOffset = 0
-        }
-        // Only the current and two following cards can advance in one partial callback.
+        if secondarySource != nil, followSecondary() { return }
+        // Only the current and two following main cards can advance in one callback.
         for _ in 0..<3 {
-            guard !main.isEmpty else { return }
-            guard let match = align(main[progress.mainIndex], offset: progress.mainOffset, evidence: mainEvidence) else {
+            guard let match = mainMatch() else {
                 if reanchorNext() { continue }
+                routeUnmatched()
                 return
+            }
+            if !isClear(match, from: progress.mainOffset), !isAdjacent(match, from: progress.mainOffset) {
+                if reanchorNext() { continue }
+                if routeUnmatched() || !match.completed { return }
             }
             consumed = match.speechEnd
             progress.mainOffset = match.offset
             mainEvidence = match.evidence
             canReacquire = true
+            notice = nil
             guard match.completed else {
                 if reanchorNext() { continue }
+                routeUnmatched()
                 return
             }
             let oldCycle = progress.cycle
@@ -209,8 +215,26 @@ public final class CueEngine {
         consumed = incoming.count
     }
 
-    private var activeAnswer: FAQEntry? {
-        document.questions.first { $0.id == activeAnswerID }
+    private func openSecondary(_ source: SideSource) {
+        switch source {
+        case let .paragraph(index): secondaryTarget = main[index]
+        case let .faq(id):
+            guard let entry = questions[id] else { return }
+            secondaryTarget = Array(CueText.normalized(entry.answer))
+        }
+        secondarySource = source
+        secondaryOffset = 0
+        secondaryEvidence = []
+        paragraphLead = []
+        notice = nil
+    }
+
+    private func clearSecondary() {
+        secondarySource = nil
+        secondaryTarget = []
+        secondaryOffset = 0
+        secondaryEvidence = []
+        paragraphLead = []
     }
 
     private func increment(_ value: Int) -> Int { value == Int.max ? value : value + 1 }
@@ -226,7 +250,6 @@ public final class CueEngine {
     private func fence() {
         consumed = snapshot.count
         controlFrontier = snapshot.count
-        pendingQuestion = false
         canReacquire = false
     }
 
@@ -264,32 +287,124 @@ public final class CueEngine {
         return nil
     }
 
-    private func isScriptQuestion(_ speech: [Character], cue: Range<Int>) -> Bool {
-        let target = activeAnswer.map { Array(CueText.normalized($0.answer)) }
-            ?? (main.isEmpty ? [] : main[progress.mainIndex])
-        let phrase = Array(speech[cue.lowerBound...])
-        // An explicit cue that is literally the current script is narration, not a new FAQ.
-        guard !phrase.isEmpty else { return false }
-        return lastOccurrence(phrase, in: target) != nil
+    private func mainMatch() -> CueAlignment.Match? {
+        guard !main.isEmpty else { return nil }
+        return align(main[progress.mainIndex], offset: progress.mainOffset, evidence: mainEvidence)
     }
 
-    private func matchingFAQ(_ raw: String) -> FAQEntry? {
-        let query = CueText.normalized(raw)
-        guard query.count >= 2 else { return nil }
-        var best: (entry: FAQEntry, score: Int)?
-        var tied = false
-        for entry in document.questions {
-            let question = CueText.normalized(entry.question)
-            var score = 0
-            if question.count >= 2, query == question { score = 1000 + question.count }
-            else if question.count >= 4, query.contains(question) { score = 500 + question.count }
-            let hits = entry.keywords.map(CueText.normalized).filter { $0.count >= 2 && query.contains($0) }
-            if !hits.isEmpty { score = max(score, 100 + Set(hits).reduce(0) { $0 + $1.count }) }
-            guard score > 0 else { continue }
-            if score > (best?.score ?? 0) { best = (entry, score); tied = false }
-            else if score == best?.score { tied = true }
+    private func isClear(_ match: CueAlignment.Match, from offset: Int) -> Bool {
+        match.offset - offset >= 4
+    }
+
+    private func isAdjacent(_ match: CueAlignment.Match, from offset: Int) -> Bool {
+        let length = match.offset - offset
+        // One common character can be the beginning of a different topic on the next partial.
+        return (length >= 2 || match.completed) && match.speechEnd - consumed == length
+    }
+
+    private func resumesMain() -> Bool {
+        guard let match = mainMatch() else { return false }
+        if isClear(match, from: progress.mainOffset) { return true }
+        guard match.completed else { return false }
+        if match.offset - progress.mainOffset >= 2, isAdjacent(match, from: progress.mainOffset) { return true }
+        // The final word alone is ambiguous. The next card's literal opening confirms the return.
+        let next = (progress.mainIndex + 1) % main.count
+        let opening = main[next].prefix(4)
+        return opening.count == 4 && snapshot[match.speechEnd...].starts(with: opening)
+    }
+
+    /// Return false to give the remaining speech to the main reader in this same callback.
+    private func followSecondary() -> Bool {
+        guard consumed < snapshot.count else { return true }
+        if let match = secondaryMatch() {
+            if !isClear(match, from: secondaryOffset) {
+                if resumesMain() { clearSecondary(); return false }
+                if !main.isEmpty, main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: snapshot[consumed...]) {
+                    return true
+                }
+            }
+            consumed = match.speechEnd
+            secondaryOffset = match.offset
+            secondaryEvidence = match.evidence
+            paragraphLead = []
+            canReacquire = true
+            if match.completed { clearSecondary(); return false }
         }
-        return tied ? nil : best?.entry
+        if consumed < snapshot.count, resumesMain() { clearSecondary(); return false }
+        return true
+    }
+
+    private func secondaryMatch() -> CueAlignment.Match? {
+        if paragraphLead.isEmpty {
+            return align(secondaryTarget, offset: secondaryOffset, evidence: secondaryEvidence)
+        }
+        // The index may recognize a paragraph before the aligner has a distinctive literal anchor.
+        let start = max(consumed, snapshot.count - 320)
+        let speech = paragraphLead + snapshot[start...]
+        guard var match = paragraphPosition(in: speech), match.speechEnd > paragraphLead.count else { return nil }
+        match.speechEnd = start + match.speechEnd - paragraphLead.count
+        return match
+    }
+
+    private func paragraphPosition(in speech: [Character]) -> CueAlignment.Match? {
+        if let match = CueAlignment.match(secondaryTarget, offset: 0, evidence: [], speech: speech,
+                                          consumed: 0, canReacquire: true) { return match }
+        // Only the selected paragraph can use a unique literal anchor beyond the normal main window.
+        let length = min(8, speech.count)
+        guard length >= 4, secondaryTarget.count >= length else { return nil }
+        let anchor = speech.suffix(length)
+        var location: Int?
+        for start in 0...(secondaryTarget.count - length) where secondaryTarget[start..<(start + length)].elementsEqual(anchor) {
+            if location != nil { return nil }
+            location = start
+        }
+        guard let location = location else { return nil }
+        return CueAlignment.match(secondaryTarget, offset: location, evidence: [], speech: speech,
+                                  consumed: speech.count - length, canReacquire: false)
+    }
+    @discardableResult
+    private func routeUnmatched() -> Bool {
+        guard consumed < snapshot.count else { return false }
+        let speech = Array(snapshot[max(consumed, snapshot.count - 320)...])
+        // The aligner needs four characters to start. A shorter literal partial is still narration.
+        if !main.isEmpty, main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: speech) { return false }
+        if let anchor = nextOpening(), (2..<anchor.count).contains(where: {
+            speech.suffix($0).elementsEqual(anchor.prefix($0))
+        }) { return false }
+
+        let cue = ["有人问", "观众问", "请问"].compactMap {
+            lastOccurrence(Array($0), in: speech)
+        }.max { $0.lowerBound < $1.lowerBound }
+        var source: SideSource?
+        if let cue = cue {
+            let phrase = Array(speech[cue.lowerBound...])
+            if !main.isEmpty, lastOccurrence(phrase, in: main[progress.mainIndex]) != nil { return false }
+            source = sideIndex.match(String(speech[cue.upperBound...]), excludingMain: progress.mainIndex, faqOnly: true)
+        }
+        if source == nil { source = sideIndex.match(String(speech), excludingMain: progress.mainIndex) }
+        guard let source = source else {
+            let explicitQuestion = cue.map { speech.count - $0.upperBound >= 4 } ?? false
+            let directQuestion = speech.count >= 4 && (speech.last == "吗" || speech.last == "么")
+            if explicitQuestion || directQuestion {
+                notice = "未找到可靠匹配的原文答案；可选择已有问答，或返回主线。"
+            }
+            return false
+        }
+        openSecondary(source)
+        // A spoken passage can position its own paragraph. A question never positions its answer.
+        if case .paragraph = source {
+            if let match = paragraphPosition(in: speech) {
+                if !match.completed {
+                    secondaryOffset = match.offset
+                    secondaryEvidence = match.evidence
+                }
+            } else {
+                paragraphLead = Array(speech.suffix(7))
+            }
+        }
+        consumed = snapshot.count
+        canReacquire = true
+        return true
     }
 
     private func align(_ target: [Character], offset: Int, evidence: [Character]) -> CueAlignment.Match? {
@@ -297,20 +412,25 @@ public final class CueEngine {
                            consumed: consumed, canReacquire: canReacquire)
     }
 
-    /// A missed tail may hand off only to the immediate next card's distinctive literal opening.
-    private func reanchorNext() -> Bool {
-        guard canReacquire, activeAnswerID == nil, mainEvidence.count >= 6,
+    private func nextOpening() -> [Character]? {
+        guard canReacquire, secondarySource == nil, mainEvidence.count >= 6,
               progress.mainOffset > 0, main[progress.mainIndex].count - progress.mainOffset <= 12,
-              progress.mainIndex + 1 < main.count else { return false }
+              progress.mainIndex + 1 < main.count else { return nil }
         let current = main[progress.mainIndex]
         let next = main[progress.mainIndex + 1]
         var common = 0
         while common < min(current.count, next.count), current[common] == next[common] { common += 1 }
         // Repeated generic openings alone cannot discard the unread unique ending.
         let length = max(8, common + 6)
-        guard length <= min(48, next.count), consumed + length <= snapshot.count else { return false }
-        let anchor = next.prefix(length)
-        if lastOccurrence(Array(anchor), in: current) != nil { return false }
+        guard length <= min(48, next.count) else { return nil }
+        let anchor = Array(next.prefix(length))
+        return lastOccurrence(anchor, in: current) == nil ? anchor : nil
+    }
+
+    /// A missed tail may hand off only to the immediate next card's distinctive literal opening.
+    private func reanchorNext() -> Bool {
+        guard let anchor = nextOpening(), consumed + anchor.count <= snapshot.count else { return false }
+        let length = anchor.count
         let upper = min(snapshot.count - length, consumed + 320)
         for start in consumed...upper where snapshot[start..<(start + length)].elementsEqual(anchor) {
             advanceMain()

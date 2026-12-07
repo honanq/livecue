@@ -41,6 +41,15 @@ final class ScriptParserTests: XCTestCase {
         XCTAssertEqual(result.questions.map(\.answer), ["一答\n续答", "二答"])
     }
 
+    func testImportedAndStoredChineseAliasesResolveIndividually() throws {
+        let aliases = "清洗、清洁；洗杯子"
+        let doc = try ScriptParser.parse("[主线]\n正文\n[问答]\nQ:怎样清理？\nK:" + aliases + "\nA:答，照原样。", title: "练习")
+        let old = FAQEntry(question: "怎样清理？", keywords: [aliases], answer: "答，照原样。")
+        XCTAssertEqual(doc.questions.first?.searchKeywords, ["清洗", "清洁", "洗杯子"])
+        XCTAssertEqual(old.searchKeywords, doc.questions.first?.searchKeywords)
+        XCTAssertEqual(doc.questions.first?.answer, old.answer)
+    }
+
     func testMainOnlyStructuredDocument() throws {
         let result = try ScriptParser.parse("[主线]\n第一段\n\n第二段\n", title: "")
         XCTAssertEqual(result.mainText, "第一段\n\n第二段\n")
