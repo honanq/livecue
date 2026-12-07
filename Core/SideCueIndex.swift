@@ -32,6 +32,7 @@ struct SideCueIndex {
     private static let queryLimit = 64
 
     private var sources: [SideSource] = []
+    private var paragraphTerms: [Set<String>] = []
     private var exactQuestions: [String: [Int]] = [:]
     private var aliasLengths: Set<Int> = []
     private var aliases: [String: [Int]] = [:]
@@ -61,7 +62,9 @@ struct SideCueIndex {
             add(.faq(faq.id), grams: grams)
         }
         for (index, paragraph) in paragraphs.enumerated() {
-            add(.paragraph(index), grams: Self.grams(in: CueText.normalized(paragraph)))
+            let terms = Self.grams(in: CueText.normalized(paragraph))
+            paragraphTerms.append(terms)
+            add(.paragraph(index), grams: terms)
         }
     }
 
@@ -91,6 +94,22 @@ struct SideCueIndex {
             }
         }
         return result
+    }
+
+    /// A topical match can keep the main card on screen without guessing a reading offset.
+    func matchesMainTopic(_ speech: String, paragraph index: Int) -> Bool {
+        guard paragraphTerms.indices.contains(index) else { return false }
+        let query = CueText.normalized(String(speech.suffix(Self.queryLimit)))
+        let terms = Self.grams(in: query)
+        let focused = terms.count == 1 && (Self.topicLeads.contains { query.contains($0) } ||
+            Self.questionWords.contains { query.contains($0) })
+        var pairs = 0
+        for term in terms where term.count == 2 && paragraphTerms[index].contains(term) {
+            pairs += 1
+            // One pair needs an explicit topic/question cue or a configured alias.
+            if pairs >= 2 || focused || aliases[term] != nil { return true }
+        }
+        return false
     }
 
     func match(_ speech: String, excludingMain: Int, faqOnly: Bool = false) -> SideSource? {

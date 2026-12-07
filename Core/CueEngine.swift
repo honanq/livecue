@@ -39,6 +39,8 @@ public final class CueEngine {
     private var retiredSegments = Set<UUID>()
     private var snapshot: [Character] = []
     private var consumed = 0
+    // A topic can be resolved before there are enough words to align a reading position.
+    private var mainTopicEnd = 0
     private var controlFrontier = 0
     // Retain the confirmed prefix across an ASR rollback and its subsequent restoration.
     private var retracted: ArraySlice<Character> = []
@@ -157,6 +159,7 @@ public final class CueEngine {
                 snapshot = []
                 retracted = []
                 consumed = 0
+                mainTopicEnd = 0
                 controlFrontier = 0
             }
         }
@@ -171,6 +174,7 @@ public final class CueEngine {
             else { retracted = [] }
         }
         consumed = max(restored, remap(consumed, from: snapshot, to: incoming))
+        mainTopicEnd = remap(mainTopicEnd, from: snapshot, to: incoming)
         let oldControl = max(restored, remap(controlFrontier, from: snapshot, to: incoming))
         snapshot = incoming
         controlFrontier = incoming.count
@@ -316,20 +320,23 @@ public final class CueEngine {
     /// Return false to give the remaining speech to the main reader in this same callback.
     private func followSecondary() -> Bool {
         guard consumed < snapshot.count else { return true }
-        if let match = secondaryMatch() {
-            if !isClear(match, from: secondaryOffset) {
-                if resumesMain() { clearSecondary(); return false }
-                if !main.isEmpty, main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: snapshot[consumed...]) {
-                    return true
-                }
-            }
-            consumed = match.speechEnd
-            secondaryOffset = match.offset
-            secondaryEvidence = match.evidence
-            paragraphLead = []
-            canReacquire = true
-            if match.completed { clearSecondary(); return false }
+        if resumesMain() { clearSecondary(); return false }
+        guard let match = secondaryMatch() else {
+            if keepMainTopic(through: snapshot.count) { clearSecondary(); return false }
+            return true
         }
+        if !isClear(match, from: secondaryOffset), !main.isEmpty,
+           main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: snapshot[consumed...]) {
+            // Let this short shared prefix grow on the next partial before either card spends it.
+            return true
+        }
+        if keepMainTopic(through: match.speechEnd) { clearSecondary(); return false }
+        consumed = match.speechEnd
+        secondaryOffset = match.offset
+        secondaryEvidence = match.evidence
+        paragraphLead = []
+        canReacquire = true
+        if match.completed { clearSecondary(); return false }
         if consumed < snapshot.count, resumesMain() { clearSecondary(); return false }
         return true
     }
@@ -362,10 +369,20 @@ public final class CueEngine {
         return CueAlignment.match(secondaryTarget, offset: location, evidence: [], speech: speech,
                                   consumed: speech.count - length, canReacquire: false)
     }
+
+    private func keepMainTopic(through end: Int, startingAt lowerBound: Int = 0) -> Bool {
+        let start = max(consumed, mainTopicEnd, lowerBound, end - 64)
+        guard start < end, sideIndex.matchesMainTopic(String(snapshot[start..<end]), paragraph: progress.mainIndex) else { return false }
+        mainTopicEnd = end
+        notice = nil
+        return true
+    }
+
     @discardableResult
     private func routeUnmatched() -> Bool {
-        guard consumed < snapshot.count else { return false }
-        let speech = Array(snapshot[max(consumed, snapshot.count - 320)...])
+        let start = max(consumed, mainTopicEnd, snapshot.count - 320)
+        guard start < snapshot.count else { return false }
+        let speech = Array(snapshot[start...])
         // The aligner needs four characters to start. A shorter literal partial is still narration.
         if !main.isEmpty, main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: speech) { return false }
         if let anchor = nextOpening(), (2..<anchor.count).contains(where: {
@@ -390,6 +407,7 @@ public final class CueEngine {
             }
             return false
         }
+        if keepMainTopic(through: snapshot.count, startingAt: start + (cue?.upperBound ?? 0)) { return true }
         openSecondary(source)
         // A spoken passage can position its own paragraph. A question never positions its answer.
         if case .paragraph = source {

@@ -56,7 +56,9 @@ final class FollowReadingScreenTests: XCTestCase {
         let continuation = "拿起杯子就能看见透明刻度。"
         let ending = "接下来我们看看盖子上的标记。"
         let main = opening + continuation + ending
-        let answer = "关于清洗，" + String(repeating: "用干净的软布擦拭外壁，再把内胆取出来，分开晾干。", count: 8)
+        let answerLead = "关于清洗，" + String(repeating: "用干净的软布擦拭外壁，再把内胆取出来，分开晾干。", count: 3)
+        // At the switch, both cards offer the same next sentence.
+        let answer = answerLead + continuation + "答疑后面还有自己的说明。"
         let faq = FAQEntry(question: "杯子可以怎样清洗？", keywords: ["清洗"], answer: answer)
         model.upsert(ScriptDocument(title: "双卡", mainText: main + "\n\n另外一段主线原文。", questions: [faq]))
         let screen = UIHostingController(rootView: PrompterView(model: model))
@@ -91,10 +93,10 @@ final class FollowReadingScreenTests: XCTestCase {
         XCTAssertFalse(firstFrame.intersects(secondFrame))
         XCTAssertGreaterThan(firstFrame.height + secondFrame.height, window.bounds.height * 0.6,
                              "Both reading areas together should occupy most of a portrait phone")
-        let answerReading = CueText.normalized(answer)
+        let answerReading = CueText.normalized(answerLead)
             .replacingOccurrences(of: "干净的软布", with: "干净抹布")
             .replacingOccurrences(of: "擦拭外壁", with: "擦试外壁")
-        spoken += String(answerReading.prefix(55))
+        spoken += answerReading
         deliver(spoken, segment)
         let moved = await eventually { two.contentOffset.y > 0 }
         XCTAssertTrue(moved)
