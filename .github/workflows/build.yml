@@ -74,7 +74,7 @@ jobs:
           app=build/LiveCue.xcarchive/Products/Applications/LiveCue.app
           test -d "$app"
           test -f "$app/LiveCue"
-          xcrun lipo -verify_arch arm64 "$app/LiveCue"
+          xcrun lipo "$app/LiveCue" -verify_arch arm64
           mkdir -p build/ipa/Payload
           ditto "$app" build/ipa/Payload/LiveCue.app
           (cd build/ipa && /usr/bin/zip -qry ../LiveCue-unsigned.ipa Payload)
