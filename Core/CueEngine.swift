@@ -7,6 +7,9 @@ public final class CueEngine {
     public private(set) var activeAnswerID: UUID?
     public private(set) var notice: String?
 
+    /// Normalized source-character offset in the currently displayed main/FAQ card.
+    public var activeOffset: Int { activeAnswerID == nil ? progress.mainOffset : answerOffset }
+
     private let paragraphs: [String]
     private let main: [[Character]]
     private var answerOffset = 0
@@ -18,6 +21,7 @@ public final class CueEngine {
     private var consumed = 0
     private var controlFrontier = 0
     private var pendingQuestion = false
+    private var canReacquire = true
 
     public init(document: ScriptDocument, progress: CueProgress = CueProgress()) {
         self.document = document
@@ -122,6 +126,7 @@ public final class CueEngine {
             guard !retiredSegments.contains(segmentID) else { return }
             if let segment = segment { retiredSegments.insert(segment) }
             segment = segmentID
+            canReacquire = true
             consumed = 0
             controlFrontier = 0
             pendingQuestion = false
@@ -176,12 +181,19 @@ public final class CueEngine {
         }
         // Only the current and two following cards can advance in one partial callback.
         for _ in 0..<3 {
-            guard !main.isEmpty,
-                  let match = align(main[progress.mainIndex], offset: progress.mainOffset, evidence: mainEvidence) else { return }
+            guard !main.isEmpty else { return }
+            guard let match = align(main[progress.mainIndex], offset: progress.mainOffset, evidence: mainEvidence) else {
+                if reanchorNext() { continue }
+                return
+            }
             consumed = match.speechEnd
             progress.mainOffset = match.offset
             mainEvidence = match.evidence
-            guard match.completed else { return }
+            canReacquire = true
+            guard match.completed else {
+                if reanchorNext() { continue }
+                return
+            }
             let oldCycle = progress.cycle
             advanceMain()
             if progress.cycle != oldCycle || progress.cycle == Int.max {
@@ -212,6 +224,7 @@ public final class CueEngine {
         consumed = snapshot.count
         controlFrontier = snapshot.count
         pendingQuestion = false
+        canReacquire = false
     }
 
     /// Translate a consumed boundary across a single revised region; ambiguous edits are fenced.
@@ -276,47 +289,31 @@ public final class CueEngine {
         return tied ? nil : best?.entry
     }
 
-    private struct Alignment {
-        var offset: Int
-        var speechEnd: Int
-        var completed: Bool
-        var evidence: [Character]
+    private func align(_ target: [Character], offset: Int, evidence: [Character]) -> CueAlignment.Match? {
+        CueAlignment.match(target, offset: offset, evidence: evidence, speech: snapshot,
+                           consumed: consumed, canReacquire: canReacquire)
     }
 
-    /// Exact anchors only: no semantic rewriting, global jumps, or fuzzy end-of-card guesses.
-    private func align(_ target: [Character], offset: Int, evidence: [Character]) -> Alignment? {
-        guard offset < target.count, consumed < snapshot.count else { return nil }
-        let required = min(4, target.count - offset)
-        let searchEnd = min(snapshot.count, consumed + 320)
-        var best: Alignment?
-        // A tiny omitted ASR span is allowed only with six exact following characters.
-        let maxSkip = offset == 0 ? 0 : min(2, target.count - offset - 1)
-        for skip in 0...maxSkip {
-            let start = offset + skip
-            for speechStart in consumed..<searchEnd {
-                var length = 0
-                while start + length < target.count, speechStart + length < snapshot.count,
-                      target[start + length] == snapshot[speechStart + length] { length += 1 }
-                guard length >= (skip == 0 ? required : 6) else { continue }
-                let end = start + length
-                let tail = min(6, target.count)
-                // Completion requires a literal terminal anchor, including already consumed context.
-                let speechEnd = speechStart + length
-                let evidence = Array(((skip == 0 ? evidence : []) + Array(target[start..<end])).suffix(6))
-                let hasTail = (speechEnd >= tail && snapshot[(speechEnd - tail)..<speechEnd]
-                    .elementsEqual(target[(target.count - tail)..<target.count])) ||
-                    evidence.suffix(tail).elementsEqual(target[(target.count - tail)..<target.count])
-                let completed = end == target.count && hasTail
-                let safeEnd = completed ? end : min(end, target.count - 1)
-                guard safeEnd > offset else { continue }
-                let candidate = Alignment(offset: safeEnd, speechEnd: speechEnd, completed: completed,
-                                          evidence: Array(evidence.prefix(evidence.count - (end - safeEnd))))
-                if best == nil || candidate.offset > best!.offset ||
-                    (candidate.offset == best!.offset && candidate.speechEnd < best!.speechEnd) {
-                    best = candidate
-                }
-            }
+    /// A missed tail may hand off only to the immediate next card's distinctive literal opening.
+    private func reanchorNext() -> Bool {
+        guard canReacquire, activeAnswerID == nil, mainEvidence.count >= 6,
+              progress.mainOffset > 0, main[progress.mainIndex].count - progress.mainOffset <= 12,
+              progress.mainIndex + 1 < main.count else { return false }
+        let current = main[progress.mainIndex]
+        let next = main[progress.mainIndex + 1]
+        var common = 0
+        while common < min(current.count, next.count), current[common] == next[common] { common += 1 }
+        // Repeated generic openings alone cannot discard the unread unique ending.
+        let length = max(8, common + 6)
+        guard length <= min(48, next.count), consumed + length <= snapshot.count else { return false }
+        let anchor = next.prefix(length)
+        if lastOccurrence(Array(anchor), in: current) != nil { return false }
+        let upper = min(snapshot.count - length, consumed + 320)
+        for start in consumed...upper where snapshot[start..<(start + length)].elementsEqual(anchor) {
+            advanceMain()
+            consumed = start
+            return true
         }
-        return best
+        return false
     }
 }

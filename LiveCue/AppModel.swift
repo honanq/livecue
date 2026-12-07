@@ -11,6 +11,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var activeAnswerID: UUID?
     @Published private(set) var notice: String?
     @Published private(set) var progress = CueProgress()
+    @Published private(set) var activeOffset = 0
+    @Published private(set) var lastMatchAt: Date?
     @Published var errorMessage: String?
     @Published var fontSize: Double = 30 {
         didSet { UserDefaults.standard.set(fontSize, forKey: "cue.fontSize") }
@@ -77,8 +79,11 @@ final class AppModel: ObservableObject {
         if currentDocument == nil { selectedID = documents.first?.id }
         rebuildEngine()
         speech.onTranscript = { [weak self] text, segment in
-            guard let self else { return }
-            self.engine?.ingest(text, segmentID: segment)
+            guard let self, let engine = self.engine else { return }
+            engine.ingest(text, segmentID: segment)
+            if self.progress != engine.progress || self.activeOffset != engine.activeOffset || self.activeAnswerID != engine.activeAnswerID {
+                self.lastMatchAt = Date()
+            }
             self.refresh()
         }
         speech.onListeningChanged = { [weak self] listening in
@@ -104,7 +109,14 @@ final class AppModel: ObservableObject {
             errorMessage = "请先导入至少一段主线话术。"
             return
         }
-        let phrases = document.questions.flatMap { [$0.question] + $0.keywords }
+        let separators = CharacterSet(charactersIn: "，。！？；,!?;\n")
+        let scriptPhrases = (engine?.cards(count: 5) ?? []).flatMap {
+            $0.text.components(separatedBy: separators)
+        }.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
+            .filter { $0.count >= 2 }
+        let phrases = ["从头再讲一遍"] + scriptPhrases
+            + document.questions.flatMap { [$0.question] + $0.keywords }
+        lastMatchAt = nil
         await speech.start(allowServerRecognition: allowServerRecognition,
                            contextualStrings: Array(phrases.prefix(80)))
     }
@@ -169,7 +181,9 @@ final class AppModel: ObservableObject {
         if activeAnswerID != engine?.activeAnswerID { activeAnswerID = engine?.activeAnswerID }
         if notice != engine?.notice { notice = engine?.notice }
         let newProgress = engine?.progress ?? CueProgress()
+        let newOffset = engine?.activeOffset ?? 0
         if progress != newProgress { progress = newProgress }
+        if activeOffset != newOffset { activeOffset = newOffset }
         if let id = selectedID, savedProgress[id.uuidString] != newProgress {
             savedProgress[id.uuidString] = newProgress
             saveTask?.cancel()

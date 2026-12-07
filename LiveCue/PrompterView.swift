@@ -3,9 +3,10 @@ import CueCore
 
 struct PrompterView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheet: Panel?
     @State private var confirmRestart = false
+    @State private var following = true
+    @State private var followRevision = 0
 
     private enum Panel: String, Identifiable {
         case library, settings, questions
@@ -37,8 +38,13 @@ struct PrompterView: View {
             } else {
                 cardArea
             }
+            FollowStatusView(speech: model.speech, lastMatchAt: model.lastMatchAt,
+                             isFollowing: following, resumeFollowing: resumeFollowing)
             controls
-            ListeningDock(speech: model.speech) { Task { await model.toggleListening() } }
+            ListeningDock(speech: model.speech) {
+                if !model.speech.isListening && !model.speech.isStarting { resumeFollowing() }
+                Task { await model.toggleListening() }
+            }
         }
         .background(CueTheme.background.ignoresSafeArea())
         .foregroundStyle(CueTheme.ink)
@@ -49,13 +55,14 @@ struct PrompterView: View {
             case .questions: QuestionPanel(model: model)
             }
         }
+        .onChange(of: model.selectedID) { _, _ in resumeFollowing() }
         .alert("需要留意", isPresented: Binding(get: { model.errorMessage != nil }, set: {
             if !$0 { model.errorMessage = nil }
         })) {
             Button("知道了", role: .cancel) { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
         .confirmationDialog("回到主线开头？", isPresented: $confirmRestart, titleVisibility: .visible) {
-            Button("从头开始") { model.restart() }
+            Button("从头开始") { model.restart(); resumeFollowing() }
         } message: { Text("当前这份话术的阅读位置将重置，话术原文不会改变。") }
     }
 
@@ -82,52 +89,15 @@ struct PrompterView: View {
     }
 
     private var cardArea: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 14) {
-                    ForEach(Array(model.cards.enumerated()), id: \.element.id) { index, card in
-                        Text(cardText(card, index: index))
-                            .font(.system(size: model.fontSize, weight: index == 0 ? .semibold : .regular))
-                            .lineSpacing(model.fontSize * 0.24)
-                            .foregroundStyle(index == 0 ? CueTheme.ink : CueTheme.ink.opacity(0.78))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(24)
-                            .background(index == 0 ? Color.white : Color.white.opacity(0.62), in: RoundedRectangle(cornerRadius: 25))
-                            .overlay(alignment: .leading) {
-                                if index == 0 {
-                                    Capsule().fill(CueTheme.accent).frame(width: 4, height: 40).padding(.leading, 1)
-                                }
-                            }
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 25)
-                                    .strokeBorder(index == 0 ? CueTheme.accent.opacity(0.15) : Color.clear, lineWidth: 1)
-                            }
-                            .id(card.id)
-                    }
-                }
-                .padding(.horizontal, 18).padding(.top, 4).padding(.bottom, 16)
-            }
-            .onChange(of: model.cards.first?.id) { _, id in
-                guard let id else { return }
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { proxy.scrollTo(id, anchor: .top) }
-            }
-        }
+        ReadingCardsView(cards: model.cards, fontSize: model.fontSize,
+                         mainOffset: model.progress.mainOffset, activeOffset: model.activeOffset,
+                         activeAnswerID: model.activeAnswerID, followEnabled: following,
+                         followRevision: followRevision, onManualScroll: { following = false })
     }
 
-    private func cardText(_ card: CueCard, index: Int) -> AttributedString {
-        var text = AttributedString(card.text)
-        guard !card.isAnswer, index == (model.activeAnswerID == nil ? 0 : 1), model.progress.mainOffset > 0 else { return text }
-        var normalizedCount = 0
-        var characterCount = 0
-        for character in card.text {
-            if normalizedCount >= model.progress.mainOffset { break }
-            normalizedCount += CueText.normalized(String(character)).count
-            characterCount += 1
-        }
-        let end = text.characters.index(text.startIndex, offsetBy: characterCount)
-        text[text.startIndex..<end].foregroundColor = CueTheme.ink.opacity(0.48)
-        assert(String(text.characters) == card.text, "Styling must never rewrite the script")
-        return text
+    private func resumeFollowing() {
+        following = true
+        followRevision &+= 1
     }
 
     private var controls: some View {

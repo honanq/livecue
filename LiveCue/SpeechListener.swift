@@ -12,6 +12,9 @@ final class SpeechListener: ObservableObject {
     @Published private(set) var transcript: String = ""
     @Published private(set) var message: String? = nil
     @Published private(set) var onDeviceAvailable = false
+    @Published private(set) var recognitionMode = "尚未开始"
+    @Published private(set) var listeningStartedAt: Date?
+    @Published private(set) var lastTranscriptAt: Date?
 
     var onTranscript: ((String, UUID) -> Void)?
     var onListeningChanged: ((Bool) -> Void)?
@@ -71,6 +74,9 @@ final class SpeechListener: ObservableObject {
         isStarting = true
         message = nil
         transcript = ""
+        listeningStartedAt = nil
+        lastTranscriptAt = nil
+        recognitionMode = "正在准备"
         level = 0
         retryCount = 0
         allowServer = allowServerRecognition
@@ -219,6 +225,7 @@ final class SpeechListener: ObservableObject {
         request.taskHint = .dictation
         request.contextualStrings = context
         message = requestUsesOnDevice ? nil : Self.serverNotice
+        recognitionMode = requestUsesOnDevice ? "设备端普通话" : "Apple 在线普通话"
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             // Speech callbacks are fenced again on the main actor, including final/error pairs.
             DispatchQueue.main.async { [weak self] in
@@ -243,6 +250,7 @@ final class SpeechListener: ObservableObject {
             if !text.isEmpty, text != lastText {
                 lastText = text
                 transcript = text
+                lastTranscriptAt = Date()
                 onTranscript?(text, segment)
                 // The client may synchronously stop from onTranscript.
                 guard sessionID == id, segmentID == segment else { return }
@@ -363,6 +371,7 @@ final class SpeechListener: ObservableObject {
     private func setListening(_ value: Bool) {
         guard isListening != value else { return }
         isListening = value
+        if value, listeningStartedAt == nil { listeningStartedAt = Date() }
         onListeningChanged?(value)
     }
 
