@@ -16,8 +16,10 @@ final class FollowReadingScreenTests: XCTestCase {
         let next = "现在已经切换到下一段原文。"
         model.upsert(ScriptDocument(title: "跟读回归", mainText: main + "\n\n" + next))
 
-        let screen = UIHostingController(rootView: PrompterView(model: model).environment(\.accessibilityReduceMotion, true))
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let screen = UIHostingController(rootView: PrompterView(model: model))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = screen
         window.isHidden = false
         defer { window.isHidden = true }
