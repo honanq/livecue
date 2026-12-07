@@ -92,7 +92,8 @@ final class SideRoutingTests: XCTestCase {
         reader.ingest(question, segmentID: id)
         let card = reader.secondaryCard
         XCTAssertEqual(card?.text, stamp.answer)
-        let unrelated = question + "松脂封蜡怎么保存"
+        // This phrase is also a keyword for the wax FAQ, but occurs in the current answer itself.
+        let unrelated = question + "松脂封蜡"
         reader.ingest(unrelated, segmentID: id)
         XCTAssertEqual(reader.secondaryCard, card)
         XCTAssertEqual(reader.secondaryOffset, 0)

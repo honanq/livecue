@@ -430,9 +430,18 @@ public final class CueEngine {
                 clearSecondary()
                 return nil
             }
+            if match.speechEnd < snapshot.count, questionMarkEnd > consumed, routeUnmatched() { return nil }
+            if !isClear(match, from: secondaryOffset), !isAdjacent(match, from: secondaryOffset) {
+                if routeUnmatched() || !match.completed { return nil }
+            }
             recordSecondary(match)
         }
-        if keepMainTopic(through: snapshot.count) { clearSecondary() }
+        if keepMainTopic(through: snapshot.count) {
+            clearSecondary()
+        } else if readingSecondary && consumed < snapshot.count {
+            // One partial can finish a phrase on card two and start an unrelated topic on the same card.
+            routeUnmatched()
+        }
         return nil
     }
 
@@ -483,22 +492,33 @@ public final class CueEngine {
         if questionMarkEnd > start { markedEnd = questionMarkEnd - start }
         else { markedEnd = speech.firstIndex(where: { $0 == "吗" || $0 == "呢" }).map { $0 + 1 } }
         let query = Array(speech.prefix(markedEnd ?? speech.count))
+        let spoken = String(speech)
+        let topic = ["说一下", "聊一下", "讲一下", "谈一下", "介绍一下", "聊聊", "讲讲", "谈谈", "说说"].contains { spoken.hasPrefix($0) }
+        let active = secondarySource
+        let bodySource = active != nil && cue == nil && markedEnd == nil && !topic ? sideIndex.spokenSource(spoken) : nil
         var source: SideSource?
         if let cue = cue, cue.upperBound <= query.count {
             let phrase = Array(query[cue.lowerBound...])
             if !main.isEmpty, lastOccurrence(phrase, in: main[progress.mainIndex]) != nil { return false }
             source = sideIndex.match(String(query[cue.upperBound...]), excludingMain: progress.mainIndex, faqOnly: true)
         }
-        if source == nil { source = sideIndex.match(String(query), excludingMain: progress.mainIndex) }
-        if source == nil, let end = markedEnd, end < speech.count,
+        if source == nil { source = bodySource ?? sideIndex.match(String(query), excludingMain: progress.mainIndex) }
+        if source == nil || source == active, let end = markedEnd, end < speech.count,
            routeUnmatched(startingAt: start + end) { return true }
         let questionEnd = source.flatMap { normalizedQuestion(for: $0) }.flatMap { lastOccurrence($0, in: query)?.upperBound }
-        let spoken = String(speech)
-        let topic = ["说一下", "聊一下", "讲一下", "谈一下", "介绍一下", "聊聊", "讲讲", "谈谈", "说说"].contains { spoken.hasPrefix($0) }
-        let parked = displayedSource != nil && displayedSource != .paragraph(progress.mainIndex) &&
+        let parked = active == nil && displayedSource != nil && displayedSource != .paragraph(progress.mainIndex) &&
             displayedSecondaryOffset < secondaryTarget.count
         if source != nil || parked {
-            if keepMainTopic(through: start + query.count, startingAt: start + (cue?.upperBound ?? 0)) { return true }
+            if keepMainTopic(through: start + query.count, startingAt: start + (cue?.upperBound ?? 0)) {
+                if active != nil { clearSecondary() }
+                return true
+            }
+        }
+        if let active = active {
+            guard let candidate = source, candidate != active,
+                  candidate != .paragraph(progress.mainIndex) else { return false }
+            // A keyword in the current script is not by itself evidence of a new topic.
+            if bodySource == nil, lastOccurrence(query, in: secondaryTarget) != nil { return false }
         }
         if parked, cue == nil, markedEnd == nil, !topic, let previous = displayedSource,
            let match = secondaryPosition(in: speech, minimum: 6),
@@ -537,8 +557,8 @@ public final class CueEngine {
                 if !topic { paragraphLead = Array(speech.suffix(7)) }
             }
         case .faq:
-            // Spend the question separately, even when it repeats the opening words of the answer.
-            consumed = start + (markedEnd ?? questionEnd ?? speech.count)
+            // A directly spoken answer has a reading position. A spoken question selects the answer at its start.
+            consumed = bodySource == source && questionEnd == nil ? start : start + (markedEnd ?? questionEnd ?? speech.count)
             if let match = secondaryMatch(through: snapshot.count) { recordSecondary(match) }
         }
         return true

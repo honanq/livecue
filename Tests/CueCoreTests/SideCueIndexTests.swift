@@ -118,6 +118,43 @@ final class SideCueIndexTests: XCTestCase {
         XCTAssertEqual(index.match("聊聊锁扣", excludingMain: 0), .paragraph(150))
     }
 
+    func testSpokenSourceUsesOnlyTheLatestBodyPassage() {
+        let faq = FAQEntry(question: "样本怎样归档？", answer: "编号写作 Café－４２，之后装入灰盒。")
+        let index = make(["开场。", "清晨到北岸测站采集岩芯，随后启程。"], [faq])
+        let passage = "测站采集岩芯"
+        XCTAssertEqual(index.spokenSource(passage), .paragraph(1))
+        XCTAssertNil(index.spokenSource(String(passage.dropLast())))
+        XCTAssertNil(index.spokenSource(passage + "接下来换话题"))
+        let revised = passage + String(repeating: "嗯", count: 80) + "ＣＡＦＥ\u{301}，４２！"
+        XCTAssertEqual(index.spokenSource(revised), .faq(faq.id))
+        XCTAssertNil(index.match("ＣＡＦＥ，４２！", excludingMain: 0, faqOnly: true))
+    }
+
+    func testSpokenSourceIncludesMainAndOtherAnswersWhenCheckingSharedPassages() {
+        let common = "冰芯沿北岸转运"
+        let first = FAQEntry(question: "在哪里集合？", answer: common + "，抵达码头系好缆绳。")
+        let second = FAQEntry(question: "第二程走哪里？", answer: "第二程也从这里开始，" + common)
+        XCTAssertNil(make(["开场先提到" + common], [first]).spokenSource(common))
+        for questions in [[first, second], [second, first]] {
+            let index = make([], questions)
+            XCTAssertNil(index.spokenSource(common))
+            XCTAssertNil(index.spokenSource("抵达码头系好缆绳" + common))
+            XCTAssertEqual(index.spokenSource("抵达码头系好缆绳"), .faq(first.id))
+        }
+        XCTAssertEqual(make([common + common]).spokenSource(common), .paragraph(0))
+    }
+
+    func testSpokenSourceRejectsKeywordsQuestionsAndRepetitiveFiller() {
+        let keyword = "深海声呐探测器"
+        let question = "港内潮位怎样测量"
+        let faq = FAQEntry(question: question, keywords: [keyword], answer: keyword + "装在船尾护栏。")
+        let index = make([question + "。涂层涂层涂层。这个我们可以。"], [faq])
+        for speech in ["", "声呐", keyword, "我刚才提到" + keyword, question, "涂层涂层涂层", "这个我们可以"] {
+            XCTAssertNil(index.spokenSource(speech), speech)
+        }
+        XCTAssertEqual(index.spokenSource("装在船尾护栏"), .faq(faq.id))
+    }
+
     func testOldCumulativeSpeechCannotSelectAnEarlierSource() {
         let faq = FAQEntry(question: "包装是什么材质？", keywords: ["纸盒"], answer: "见包装说明。")
         let index = make([], [faq])

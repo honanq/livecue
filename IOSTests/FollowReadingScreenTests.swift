@@ -130,7 +130,11 @@ final class FollowReadingScreenTests: XCTestCase {
         let sidePassage = other + otherAnchor + "旁边是红色的星云。"
         let faq = FAQEntry(question: "纪念邮戳在哪里盖？", keywords: ["邮戳"],
                            answer: String(repeating: "领取时先出示票根，再把明信片放到工作人员面前。", count: 7))
-        model.upsert(ScriptDocument(title: "展览", mainText: main + "\n\n" + sidePassage, questions: [faq]))
+        let newLead = String(repeating: "把透镜放在支架上观察清晰的图像。", count: 8)
+        let newAnchor = "调整焦距直到木纹的边缘变得清晰。"
+        let nextLines = "先看棱镜右侧的蓝色刻线，再看玻璃底座上的银色编号，最后沿着外圈旋紧旋钮。"
+        let optical = newLead + newAnchor + nextLines + "记录此时的刻度。"
+        model.upsert(ScriptDocument(title: "展览", mainText: [main, sidePassage, optical].joined(separator: "\n\n"), questions: [faq]))
         let screen = UIHostingController(rootView: PrompterView(model: model))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -205,6 +209,32 @@ final class FollowReadingScreenTests: XCTestCase {
                 abs(pane.contentOffset.y - lineY(pane, newOffset)) < 2
         }
         XCTAssertTrue(replaced, "A different passage should open at the line that was actually spoken")
+
+        // Leave the unfinished astronomy passage straight for the middle of the optics passage.
+        let parkedMain = model.progress
+        let mainY = first.contentOffset.y
+        transcript += newAnchor
+        deliver(transcript, segment)
+        let opticalOffset = CueText.normalized(newLead + newAnchor).count
+        let switchedDirectly = await eventually {
+            guard let pane = self.scroll(in: screen.view, identifier: "livecue.secondaryCards"),
+                  pane.cardViews.first?.card.text == optical else { return false }
+            return model.isReadingSecondary && model.secondaryOffset == opticalOffset && pane.contentOffset.y > 0 &&
+                abs(pane.contentOffset.y - lineY(pane, opticalOffset)) < 2
+        }
+        XCTAssertTrue(switchedDirectly, "The new spoken passage must replace the active second card at its matching line")
+        let opticsPane = try XCTUnwrap(scroll(in: screen.view, identifier: "livecue.secondaryCards"))
+        let initialY = opticsPane.contentOffset.y
+        transcript += nextLines
+        deliver(transcript, segment)
+        let continuedOffset = opticalOffset + CueText.normalized(nextLines).count
+        let followed = await eventually {
+            model.secondaryOffset == continuedOffset && opticsPane.contentOffset.y > initialY &&
+                abs(opticsPane.contentOffset.y - lineY(opticsPane, continuedOffset)) < 2
+        }
+        XCTAssertTrue(followed, "Subsequent partials must scroll the replacement passage")
+        XCTAssertEqual(model.progress, parkedMain)
+        XCTAssertEqual(first.contentOffset.y, mainY, accuracy: 1)
     }
 
     private func scroll(in view: UIView, identifier: String? = nil) -> ReadingCardsScrollView? {

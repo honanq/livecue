@@ -30,7 +30,10 @@ struct SideCueIndex {
     private static let questionWords = ["吗", "呢", "么", "几", "如何", "怎样", "多少", "多久", "哪些", "是否",
                                         "能否", "能不能", "可不可以", "有没有", "会不会", "是不是", "请问"]
     private static let queryLimit = 64
+    private static let spokenLength = 6
 
+    // A negative owner marks a shared passage or wording from a question or keyword.
+    private var spokenOwners: [String: Int] = [:]
     private var sources: [SideSource] = []
     private var paragraphTerms: [Set<String>] = []
     private var exactQuestions: [String: [Int]] = [:]
@@ -42,6 +45,7 @@ struct SideCueIndex {
         // FAQ IDs form a prefix in every posting, including when most main paragraphs share a term.
         for faq in document.questions {
             let question = CueText.normalized(faq.question)
+            indexSpoken(question, owner: -1)
             var grams = Self.grams(in: question)
             if !grams.isEmpty, (2...Self.queryLimit).contains(question.count) {
                 // Two identical questions suffice to record ambiguity without an unbounded hit list.
@@ -50,6 +54,7 @@ struct SideCueIndex {
                 }
             }
             for keyword in Set(faq.searchKeywords.map(CueText.normalized)) {
+                indexSpoken(keyword, owner: -1)
                 let terms = Self.grams(in: keyword)
                 guard !terms.isEmpty else { continue }
                 grams.formUnion(terms)
@@ -59,13 +64,34 @@ struct SideCueIndex {
                     aliasLengths.insert(length)
                 }
             }
+            indexSpoken(CueText.normalized(faq.answer), owner: sources.count)
             add(.faq(faq.id), grams: grams)
         }
         for (index, paragraph) in paragraphs.enumerated() {
-            let terms = Self.grams(in: CueText.normalized(paragraph))
+            let body = CueText.normalized(paragraph)
+            indexSpoken(body, owner: sources.count)
+            let terms = Self.grams(in: body)
             paragraphTerms.append(terms)
             add(.paragraph(index), grams: terms)
         }
+    }
+
+    private mutating func indexSpoken(_ normalized: String, owner: Int) {
+        let characters = Array(normalized)
+        guard characters.count >= Self.spokenLength else { return }
+        for end in Self.spokenLength...characters.count {
+            let anchor = String(characters[(end - Self.spokenLength)..<end])
+            spokenOwners[anchor] = spokenOwners[anchor, default: owner] == owner ? owner : -1
+        }
+    }
+
+    /// Only the newest literal suffix can nominate a body. All main and side sources compete.
+    func spokenSource(_ speech: String) -> SideSource? {
+        let tail = CueText.normalized(String(speech.suffix(Self.queryLimit)))
+        let anchor = String(tail.suffix(Self.spokenLength))
+        guard let id = spokenOwners[anchor], id >= 0, Set(anchor).count >= 4,
+              Self.grams(in: anchor).count >= 3 else { return nil }
+        return sources[id]
     }
 
     private mutating func add(_ source: SideSource, grams: Set<String>) {
