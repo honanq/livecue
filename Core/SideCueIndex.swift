@@ -1,6 +1,6 @@
 import Foundation
 
-enum SideSource: Equatable {
+enum SideSource: Hashable {
     case paragraph(Int)
     case faq(UUID)
 }
@@ -35,7 +35,7 @@ struct SideCueIndex {
     // A negative owner marks a shared passage or wording from a question or keyword.
     private var spokenOwners: [String: Int] = [:]
     private var sources: [SideSource] = []
-    private var paragraphTerms: [Set<String>] = []
+    private var bodyTerms: [SideSource: Set<String>] = [:]
     private var exactQuestions: [String: [Int]] = [:]
     private var aliasLengths: Set<Int> = []
     private var aliases: [String: [Int]] = [:]
@@ -64,14 +64,16 @@ struct SideCueIndex {
                     aliasLengths.insert(length)
                 }
             }
-            indexSpoken(CueText.normalized(faq.answer), owner: sources.count)
+            let answer = CueText.normalized(faq.answer)
+            bodyTerms[.faq(faq.id)] = Self.grams(in: answer)
+            indexSpoken(answer, owner: sources.count)
             add(.faq(faq.id), grams: grams)
         }
         for (index, paragraph) in paragraphs.enumerated() {
             let body = CueText.normalized(paragraph)
             indexSpoken(body, owner: sources.count)
             let terms = Self.grams(in: body)
-            paragraphTerms.append(terms)
+            bodyTerms[.paragraph(index)] = terms
             add(.paragraph(index), grams: terms)
         }
     }
@@ -124,13 +126,13 @@ struct SideCueIndex {
 
     /// A topical match can keep the main card on screen without guessing a reading offset.
     func matchesMainTopic(_ speech: String, paragraph index: Int) -> Bool {
-        guard paragraphTerms.indices.contains(index) else { return false }
+        guard let mainTerms = bodyTerms[.paragraph(index)] else { return false }
         let query = CueText.normalized(String(speech.suffix(Self.queryLimit)))
         let terms = Self.grams(in: query)
         let focused = terms.count == 1 && (Self.topicLeads.contains { query.contains($0) } ||
             Self.questionWords.contains { query.contains($0) })
         var pairs = 0
-        for term in terms where term.count == 2 && paragraphTerms[index].contains(term) {
+        for term in terms where term.count == 2 && mainTerms.contains(term) {
             pairs += 1
             // One pair needs an explicit topic/question cue or a configured alias.
             if pairs >= 2 || focused || aliases[term] != nil { return true }
@@ -138,7 +140,7 @@ struct SideCueIndex {
         return false
     }
 
-    func match(_ speech: String, excludingMain: Int, faqOnly: Bool = false) -> SideSource? {
+    func match(_ speech: String, excludingMain: Int, faqOnly: Bool = false, whileReading active: SideSource? = nil) -> SideSource? {
         let fresh = String(speech.suffix(Self.queryLimit))
         let query = CueText.normalized(fresh)
         let terms = Self.grams(in: query)
@@ -146,6 +148,8 @@ struct SideCueIndex {
         let isQuestion = fresh.contains("?") || fresh.contains("？") || Self.questionWords.contains { query.contains($0) }
         let topicLead = Self.topicLeads.contains { query.contains($0) }
         let focusedTopic = terms.count == 1 && (isQuestion || topicLead)
+        // In ordinary narration, words shared with the unfinished card cannot support a switch.
+        let shared = isQuestion || topicLead ? nil : active.flatMap { bodyTerms[$0] }
         let exact = exactQuestions[query] ?? []
         guard exact.count < 2 else { return nil }
         var evidence: [Int: Evidence] = [:]
@@ -157,10 +161,11 @@ struct SideCueIndex {
             for start in 0...(characters.count - length) {
                 let alias = String(characters[start..<(start + length)])
                 guard let ids = aliases[alias], ids.count <= 128 else { continue }
+                if let shared, Self.grams(in: alias).isSubset(of: shared) { continue }
                 for id in ids { evidence[id, default: Evidence()].explicitAlias = true }
             }
         }
-        for term in terms {
+        for term in terms where shared?.contains(term) != true {
             guard let posting = postings[term] else { continue }
             let count = faqOnly ? posting.faqCount : posting.ids.count
             // Very common grams neither distinguish sources nor justify scanning unbounded postings per partial.

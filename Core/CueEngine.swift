@@ -431,9 +431,8 @@ public final class CueEngine {
                 return nil
             }
             if match.speechEnd < snapshot.count, questionMarkEnd > consumed, routeUnmatched() { return nil }
-            if !isClear(match, from: secondaryOffset), !isAdjacent(match, from: secondaryOffset) {
-                if routeUnmatched() || !match.completed { return nil }
-            }
+            if !isClear(match, from: secondaryOffset), !isAdjacent(match, from: secondaryOffset),
+               routeUnmatched() { return nil }
             recordSecondary(match)
         }
         if keepMainTopic(through: snapshot.count) {
@@ -502,7 +501,7 @@ public final class CueEngine {
             if !main.isEmpty, lastOccurrence(phrase, in: main[progress.mainIndex]) != nil { return false }
             source = sideIndex.match(String(query[cue.upperBound...]), excludingMain: progress.mainIndex, faqOnly: true)
         }
-        if source == nil { source = bodySource ?? sideIndex.match(String(query), excludingMain: progress.mainIndex) }
+        if source == nil { source = bodySource ?? sideIndex.match(String(query), excludingMain: progress.mainIndex, whileReading: active) }
         if source == nil || source == active, let end = markedEnd, end < speech.count,
            routeUnmatched(startingAt: start + end) { return true }
         let questionEnd = source.flatMap { normalizedQuestion(for: $0) }.flatMap { lastOccurrence($0, in: query)?.upperBound }
