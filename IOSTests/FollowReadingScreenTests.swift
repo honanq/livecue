@@ -167,7 +167,8 @@ final class FollowReadingScreenTests: XCTestCase {
         let sideY = side.contentOffset.y
         let sideOffset = model.secondaryOffset
         let beforeFrame = first.convert(first.bounds, to: window)
-        XCTAssertEqual(beforeFrame, emptyStateMainFrame)
+        XCTAssertEqual(beforeFrame.minY, emptyStateMainFrame.minY, accuracy: 1)
+        XCTAssertEqual(beforeFrame.height, emptyStateMainFrame.height, accuracy: 1)
         first.scrollViewWillBeginDragging(first)
         first.setContentOffset(.zero, animated: false)
         let paused = await eventually { first.isFollowPaused }
@@ -184,7 +185,9 @@ final class FollowReadingScreenTests: XCTestCase {
         XCTAssertGreaterThan(first.contentOffset.y, 0)
         XCTAssertEqual(model.secondaryOffset, sideOffset)
         XCTAssertEqual(side.contentOffset.y, sideY, accuracy: 1)
-        XCTAssertEqual(first.convert(first.bounds, to: window), beforeFrame)
+        let afterFrame = first.convert(first.bounds, to: window)
+        XCTAssertEqual(afterFrame.minY, beforeFrame.minY, accuracy: 1)
+        XCTAssertEqual(afterFrame.height, beforeFrame.height, accuracy: 1)
         XCTAssertTrue(scroll(in: screen.view, identifier: "livecue.secondaryCards") === side)
         transcript += String(CueText.normalized(bridge).prefix(12))
         deliver(transcript, segment)

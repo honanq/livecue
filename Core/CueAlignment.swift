@@ -75,7 +75,7 @@ enum CueAlignment {
         }
         var bestIndex: Int?
         var bestCompleted = false
-        for row in 1...rows {
+        search: for row in 1...rows {
             for column in 1...columns {
                 let index = row * width + column
                 let equal = target[offset + row - 1] == speech[from + column - 1]
@@ -149,6 +149,9 @@ enum CueAlignment {
                 }
                 bestIndex = index
                 bestCompleted = completed
+                // Every available speech character has matched contiguously at the cursor.
+                // A longer result can only invent omissions (e.g. the next sentence repeats 出口).
+                if cell.cost == 0, cell.start == 0, from + column == speech.count { break search }
             }
         }
         guard let index = bestIndex else { return nil }

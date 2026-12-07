@@ -18,6 +18,30 @@ final class ParkedReadingTests: XCTestCase {
         return CueEngine(document: doc, progress: CueProgress(mainOffset: offset))
     }
 
+    func testRepeatedSentenceBoundaryDoesNotSwallowTheNextQuestion() {
+        let first = String(repeating: "走进展厅可以看到左侧的橱窗。", count: 8)
+        let anchor = "青铜镜背刻着一只展翅的白鹤。"
+        let bridge = String(repeating: "继续往前走就能看到展厅的出口。", count: 8)
+        let before = CueText.normalized(first + anchor + bridge)
+        let main = first + anchor + bridge + "出口处摆着下一场展览的宣传册。"
+        let question = FAQEntry(question: "纪念邮戳在哪里盖？", keywords: ["邮戳"], answer: "领取时先出示票根，再把明信片放到工作人员面前。")
+        let reader = CueEngine(document: ScriptDocument(title: "展览", mainText: main + "\n\n夜空中的星星各有自己的运行轨道。", questions: [question]))
+        let id = UUID()
+        for end in stride(from: 32, to: before.count, by: 32) {
+            reader.ingest(String(before.prefix(end)), segmentID: id)
+            XCTAssertEqual(reader.progress.mainOffset, end)
+        }
+        reader.ingest(before, segmentID: id)
+        XCTAssertEqual(reader.progress.mainOffset, before.count)
+        reader.ingest(before + question.question, segmentID: id)
+        XCTAssertEqual(reader.activeAnswerID, question.id, "progress=\(reader.progress) notice=\(String(describing: reader.notice))")
+        XCTAssertEqual(reader.displayedSecondaryCard?.text, question.answer)
+        reader.ingest(before + question.question + anchor, segmentID: id)
+        XCTAssertNil(reader.secondaryCard)
+        XCTAssertEqual(reader.progress.mainOffset, CueText.normalized(first + anchor).count)
+        XCTAssertEqual(reader.displayedSecondaryCard?.text, question.answer)
+    }
+
     func testTopicReturnWaitsForGrowingUniquePhraseThenMovesBeforeSavedOffset() {
         let saved = 90
         let reader = engine(offset: saved)
