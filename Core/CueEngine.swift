@@ -31,9 +31,12 @@ public final class CueEngine {
         main = normalized
         let index = min(max(0, progress.mainIndex), max(0, normalized.count - 1))
         let length = normalized.isEmpty ? 0 : normalized[index].count
-        self.progress = CueProgress(mainIndex: index,
-                                    mainOffset: min(max(0, progress.mainOffset), max(0, length - 1)),
-                                    cycle: max(1, progress.cycle))
+        let savedOffset = min(max(0, progress.mainOffset), max(0, length - 1))
+        self.progress = CueProgress(mainIndex: index, mainOffset: savedOffset, cycle: max(1, progress.cycle))
+        if savedOffset > 0 {
+            // The persisted offset is already confirmed. Carry its short prefix into the first new utterance.
+            mainEvidence = Array(normalized[index][max(0, savedOffset - 6)..<savedOffset])
+        }
     }
 
     /// Count is clamped to 3...5. IDs distinguish repeated cards across loop boundaries.

@@ -48,8 +48,8 @@ final class AppModel: ObservableObject {
         documents.first { $0.id == selectedID }
     }
 
-    init() {
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    init(libraryDirectory: URL? = nil) {
+        let directory = libraryDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LiveCue", isDirectory: true)
         storageURL = directory.appendingPathComponent("library.json")
         let preferences = UserDefaults.standard

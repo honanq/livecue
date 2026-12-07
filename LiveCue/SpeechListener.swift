@@ -223,7 +223,7 @@ final class SpeechListener: ObservableObject {
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = requestUsesOnDevice
         request.taskHint = .dictation
-        request.contextualStrings = context
+        request.contextualStrings = requestUsesOnDevice ? context : []
         message = requestUsesOnDevice ? nil : Self.serverNotice
         recognitionMode = requestUsesOnDevice ? "设备端普通话" : "Apple 在线普通话"
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in

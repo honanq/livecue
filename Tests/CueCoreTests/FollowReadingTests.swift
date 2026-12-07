@@ -59,6 +59,15 @@ final class FollowReadingTests: XCTestCase {
         XCTAssertEqual(reader.progress.mainIndex, 1)
     }
 
+    func testRestoreNearEndAndFinishRemainingTwoCharacters() {
+        let doc = ScriptDocument(title: "旧稿进度", mainText: first + "\n\n" + second)
+        let offset = CueText.normalized(first).count - 2
+        let reader = CueEngine(document: doc, progress: CueProgress(mainOffset: offset))
+        XCTAssertEqual(reader.progress.mainIndex, 0)
+        reader.ingest("温杯", segmentID: UUID())
+        XCTAssertEqual(reader.cards(count: 4).first?.text, second)
+    }
+
     func testUnmatchedLongPrefixDoesNotBlindReaderToLatestSpeech() {
         let reader = engine(first)
         let unrelated = String(repeating: "啦", count: 360)
