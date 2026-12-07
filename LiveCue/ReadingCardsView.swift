@@ -295,6 +295,8 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     func apply(cards: [CueCard], fontSize: Double, mainOffset: Int, activeOffset: Int,
                activeAnswerID: UUID?, followEnabled: Bool, followRevision: Int,
                reduceMotion: Bool, isParked: Bool = false) {
+        // Pane follow revisions advance with wrapping arithmetic. A queued older snapshot can't undo a seek.
+        if let last = self.followRevision, (followRevision &- last) < 0 { return }
         let deck = Array(cards.prefix(5))
         let firstChanged = self.cards.first?.id != deck.first?.id
         let revisionChanged = self.followRevision != followRevision

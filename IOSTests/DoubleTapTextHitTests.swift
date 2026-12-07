@@ -111,7 +111,7 @@ final class DoubleTapTextHitTests: XCTestCase {
         apply(view, [], revision: 1)
         XCTAssertFalse(view.seekFromTap(at: point))
         for raw in ["", "？！"] {
-            apply(view, [CueCard(id: "empty", text: raw, isAnswer: false)])
+            apply(view, [CueCard(id: "empty", text: raw, isAnswer: false)], revision: 1)
             XCTAssertFalse(view.seekFromTap(at: point))
         }
         XCTAssertEqual(calls, 1)
@@ -173,6 +173,9 @@ final class DoubleTapTextHitTests: XCTestCase {
         XCTAssertTrue(view.cardViews.first === card)
         XCTAssertEqual(view.contentOffset.y, guide(card, offset: target, in: view), accuracy: 1)
         XCTAssertLessThan(view.contentOffset.y, optimistic)
+        apply(view, [old, next], offset: 2, revision: 0)
+        XCTAssertTrue(view.cardViews.first === card, "A late pre-seek snapshot must not undo promotion")
+        XCTAssertEqual(view.contentOffset.y, guide(card, offset: target, in: view), accuracy: 1)
         let text = card.textView.textStorage
         XCTAssertEqual(text.string, next.text)
         let read = try XCTUnwrap(text.attribute(.foregroundColor, at: target - 1, effectiveRange: nil) as? UIColor)
