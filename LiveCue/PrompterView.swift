@@ -138,7 +138,12 @@ struct PrompterView: View {
                 ReadingCardsView(cards: model.cards, fontSize: model.fontSize,
                                  mainOffset: model.progress.mainOffset, activeOffset: 0, activeAnswerID: nil,
                                  followEnabled: mainFollow.enabled, followRevision: mainFollow.revision,
-                                 isParked: model.isReadingSecondary, scrollIdentifier: "livecue.mainCards") {
+                                 isParked: model.isReadingSecondary, scrollIdentifier: "livecue.mainCards",
+                                 onSeek: { id, offset in
+                                     guard model.seek(cardID: id, offset: offset) else { return false }
+                                     resumeMain()
+                                     return true
+                                 }) {
                     mainFollow.browsedCardID = model.cards.first?.id
                 }
             }
@@ -156,7 +161,12 @@ struct PrompterView: View {
                              mainOffset: model.secondaryOffset, activeOffset: model.secondaryOffset,
                              activeAnswerID: nil, followEnabled: !browsingSecondary,
                              followRevision: secondaryFollow.revision, isParked: !model.isReadingSecondary,
-                             scrollIdentifier: "livecue.secondaryCards") {
+                             scrollIdentifier: "livecue.secondaryCards",
+                             onSeek: { id, offset in
+                                 guard model.seek(cardID: id, offset: offset) else { return false }
+                                 secondaryFollow.resume()
+                                 return true
+                             }) {
                 guard let id = card?.id, model.secondaryCard?.id == id else { return }
                 secondaryFollow.browsedCardID = id
             }
@@ -176,7 +186,7 @@ struct PrompterView: View {
                             resume: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
             Text(verbatim: title).font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
-            Text(verbatim: browsing ? "手动浏览" : role).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: browsing ? "双击文字选起点" : role).font(.caption).foregroundStyle(.secondary)
             Label("当前朗读", systemImage: "speaker.wave.2.fill")
                 .font(.caption2.bold()).foregroundStyle(CueTheme.accent)
                 .padding(.horizontal, 6).padding(.vertical, 3)

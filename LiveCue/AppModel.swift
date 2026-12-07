@@ -162,6 +162,14 @@ final class AppModel: ObservableObject {
         saveNow()
     }
 
+    @discardableResult
+    func seek(cardID: String, offset: Int) -> Bool {
+        guard (cards.contains { $0.id == cardID } || secondaryCard?.id == cardID),
+              engine?.seek(cardID: cardID, offset: offset) == true else { return false }
+        refresh()
+        return true
+    }
+
     func next() { engine?.next(); refresh() }
     func previous() { engine?.previous(); refresh() }
     func restart() { engine?.restart(); refresh() }

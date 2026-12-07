@@ -13,6 +13,7 @@ struct ReadingCardsView: UIViewRepresentable {
     let followRevision: Int
     var isParked = false
     var scrollIdentifier: String? = nil
+    var onSeek: ((String, Int) -> Bool)? = nil
     let onManualScroll: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -23,6 +24,7 @@ struct ReadingCardsView: UIViewRepresentable {
 
     func updateUIView(_ view: ReadingCardsScrollView, context: Context) {
         view.accessibilityIdentifier = scrollIdentifier
+        view.onSeek = onSeek
         view.onManualScroll = onManualScroll
         view.apply(cards: cards, fontSize: fontSize, mainOffset: mainOffset,
                    activeOffset: activeOffset, activeAnswerID: activeAnswerID,
@@ -63,6 +65,12 @@ struct CueTextUTF16Map {
     }
 
     var normalizedCount: Int { readingStarts.count }
+
+    /// First matching unit whose source grapheme hasn't ended yet. Ignored characters seek forward.
+    func normalizedOffset(atUTF16 utf16: Int) -> Int? {
+        guard (0..<sourceLength).contains(utf16), normalizedCount > 0 else { return nil }
+        return (readEnds.firstIndex(where: { $0 > utf16 }) ?? normalizedCount) - 1
+    }
 
     func readUTF16Offset(_ normalizedOffset: Int) -> Int {
         readEnds[min(max(0, normalizedOffset), normalizedCount)]
@@ -164,6 +172,31 @@ final class ReadingCardView: UIView {
         readingLineRect(utf16: sourceMap.readingUTF16Offset(normalizedOffset))
     }
 
+    func normalizedOffset(at point: CGPoint) -> Int? {
+        let location = convert(point, to: textView)
+        guard textView.bounds.contains(location), sourceMap.normalizedCount > 0 else { return nil }
+        let inset = textView.textContainerInset
+        let p = CGPoint(x: location.x - inset.left, y: location.y - inset.top)
+        let manager = textView.layoutManager, container = textView.textContainer
+        manager.ensureLayout(for: container)
+        let glyph = manager.glyphIndex(for: p, in: container)
+        guard glyph < manager.numberOfGlyphs else { return nil }
+        var line = NSRange()
+        // TextKit returns the *nearest* glyph even outside the drawn line.
+        guard manager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: &line).contains(p),
+              manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(p)
+        else { return nil }
+        let utf16 = manager.characterIndexForGlyph(at: glyph)
+        let end = NSMaxRange(manager.characterRange(forGlyphRange: line, actualGlyphRange: nil))
+        // A line-ending control glyph or trailing spaces may occupy a large, visually empty rect.
+        let text = textView.textStorage.string as NSString
+        guard utf16 < end, end <= text.length,
+              text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted, options: [],
+                                    range: NSRange(location: utf16, length: end - utf16)).location != NSNotFound
+        else { return nil }
+        return sourceMap.normalizedOffset(atUTF16: utf16)
+    }
+
     func character(atY y: CGFloat) -> Int? {
         let manager = textView.layoutManager
         manager.ensureLayout(for: textView.textContainer)
@@ -184,13 +217,17 @@ final class ReadingCardView: UIView {
             glyph = manager.glyphIndexForCharacter(at: utf16)
         }
         let rect = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        return rect.offsetBy(dx: textView.frame.minX, dy: textView.frame.minY)
+        let inset = textView.textContainerInset
+        return textView.convert(rect.offsetBy(dx: inset.left, dy: inset.top), to: self)
     }
 }
 
 @MainActor
 final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
+    var onSeek: ((String, Int) -> Bool)?
     var onManualScroll: (() -> Void)?
+    private var manualScrollGeneration = 0
+    private var pendingSeek: (card: ReadingCardView, offset: Int)?
     private(set) var cardViews: [ReadingCardView] = []
     private(set) var isFollowPaused = false
     private var cards: [CueCard] = []
@@ -216,6 +253,41 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         alwaysBounceVertical = true
         showsHorizontalScrollIndicator = false
         isDirectionalLockEnabled = true
+        let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
+        tap.numberOfTapsRequired = 2
+        tap.numberOfTouchesRequired = 1
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesBegan = false
+        tap.delaysTouchesEnded = false
+        addGestureRecognizer(tap)
+    }
+
+    @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
+        seekFromTap(at: tap.location(in: self))
+    }
+
+    @discardableResult
+    func seekFromTap(at point: CGPoint) -> Bool {
+        guard isFollowPaused || !followEnabled, !isDragging,
+              panGestureRecognizer.state != .began, panGestureRecognizer.state != .changed,
+              let onSeek, bounds.contains(point),
+              let card = cardViews.first(where: { $0.frame.contains(point) }),
+              let offset = card.normalizedOffset(at: convert(point, to: card)) else { return false }
+        let revision = followRevision
+        guard onSeek(card.card.id, offset) else { return false }
+        manualScrollGeneration &+= 1
+        manualAnchor = nil
+        stopNativeScroll()
+        isFollowPaused = false
+        followEnabled = true
+        guard cardViews.contains(where: { $0 === card }) else { return true }
+        pendingSeek = revision == followRevision ? (card, offset) : nil
+        pendingCardTop = false
+        if card === cardViews.first { readingOffset = offset }
+        card.apply(fontSize: lastFontSize, isCurrent: card === cardViews.first, normalizedOffset: offset)
+        forceFollow = true
+        followLine(in: card, at: offset, immediately: true)
+        return true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -226,6 +298,14 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let deck = Array(cards.prefix(5))
         let firstChanged = self.cards.first?.id != deck.first?.id
         let revisionChanged = self.followRevision != followRevision
+        let incomingOffset = deck.first?.isAnswer == true ? activeOffset : mainOffset
+        let committingSeek = pendingSeek != nil
+        if let seek = pendingSeek, deck == self.cards, !revisionChanged,
+           !followEnabled || deck.first != seek.card.card || incomingOffset != seek.offset {
+            // A pre-tap SwiftUI snapshot must not briefly restore the old card or reading line.
+            return
+        }
+        pendingSeek = nil
         let resumed = !self.followEnabled && followEnabled
         let parking = !self.isParked && isParked
         let activating = self.isParked && !isParked
@@ -241,15 +321,15 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
             forceFollow = true
         }
         // Capture the final offset delivered with a route change. Parked publications don't advance it.
-        if !isParked || !self.isParked || firstChanged {
-            readingOffset = deck.first?.isAnswer == true ? activeOffset : mainOffset
+        if !isParked || !self.isParked || firstChanged || committingSeek {
+            readingOffset = incomingOffset
         }
         self.isParked = isParked
         self.followEnabled = followEnabled || activating
         self.followRevision = followRevision
         self.reduceMotion = reduceMotion
-        forceFollow = forceFollow || activating || revisionChanged || resumed || lastFontSize != size
-        positionImmediately = positionImmediately || firstChanged || activating || parking
+        forceFollow = forceFollow || committingSeek || activating || revisionChanged || resumed || lastFontSize != size
+        positionImmediately = positionImmediately || committingSeek || firstChanged || activating || parking
         lastFontSize = size
         pendingCardTop = pendingCardTop || firstChanged
         if self.cards != deck {
@@ -314,12 +394,16 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
                 return
             }
         }
-        guard followEnabled, !isFollowPaused, let current = cardViews.first else { return }
-        let line = current.readingLineRect(normalizedOffset: readingOffset).offsetBy(dx: current.frame.minX, dy: current.frame.minY)
+        guard followEnabled, !isFollowPaused, let current = pendingSeek?.card ?? cardViews.first else { return }
+        followLine(in: current, at: pendingSeek?.offset ?? readingOffset, immediately: pendingSeek != nil)
+    }
+
+    private func followLine(in card: ReadingCardView, at offset: Int, immediately: Bool = false) {
+        let line = card.readingLineRect(normalizedOffset: offset).offsetBy(dx: card.frame.minX, dy: card.frame.minY)
         guard forceFollow || lastLine != line else { return }
         forceFollow = false
         lastLine = line
-        move(to: line.minY - bounds.height / 3)
+        move(to: line.minY - bounds.height / 3, immediately: immediately)
     }
 
     private func rememberManualLine() {
@@ -356,13 +440,16 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         animatingFollow = false
         manualAnchor = nil
+        pendingSeek = nil
         setContentOffset(contentOffset, animated: false)
         guard !isFollowPaused else { return }
         isFollowPaused = true
+        manualScrollGeneration &+= 1
+        let generation = manualScrollGeneration
         let callback = onManualScroll
         // Never synchronously publish SwiftUI state from UIKit layout/update work.
         DispatchQueue.main.async { [weak self] in
-            guard self?.isFollowPaused == true else { return }
+            guard let self, self.isFollowPaused, self.manualScrollGeneration == generation else { return }
             callback?()
         }
     }

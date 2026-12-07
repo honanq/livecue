@@ -38,6 +38,7 @@ public final class CueEngine {
     private var readingSecondary = false
     private var secondarySource: SideSource? { readingSecondary ? displayedSource : nil }
     private var locatingSecondary = false
+    private var tappedSecondaryStart = false
     private var locatingMain = false
     private var mainAnchors: AnchorIndex?
     private var secondaryAnchors: AnchorIndex?
@@ -97,6 +98,32 @@ public final class CueEngine {
             if index == paragraphs.count { index = 0; cycle = increment(cycle) }
         }
         return cards
+    }
+
+    /// Select the first unread character of a displayed card, not just its viewport.
+    @discardableResult
+    public func seek(cardID: String, offset: Int) -> Bool {
+        if displayedSecondaryCard?.id == cardID, let source = displayedSource {
+            guard secondaryTarget.indices.contains(offset) else { return false }
+            openSecondary(source)
+            displayedSecondaryOffset = offset
+            secondaryEvidence = Array(secondaryTarget[max(0, offset - 6)..<offset])
+            locatingSecondary = false
+            tappedSecondaryStart = true
+        } else {
+            // Use the deck's IDs: the same paragraph may appear in more than one loop.
+            guard let slot = mainCards(count: 5).firstIndex(where: { $0.id == cardID }) else { return false }
+            let index = (progress.mainIndex + slot) % main.count
+            guard main[index].indices.contains(offset) else { return false }
+            clearSecondary()
+            for _ in 0..<slot { advanceMain() }
+            locatingMain = false
+            progress.mainOffset = offset
+            mainEvidence = Array(main[index][max(0, offset - 6)..<offset])
+        }
+        notice = nil
+        fence() // The cumulative transcription before the tap is not a new reading of this position.
+        return true
     }
 
     public func next() {
@@ -260,6 +287,7 @@ public final class CueEngine {
             displayedSecondaryOffset = 0
             secondaryEvidence = []
         }
+        tappedSecondaryStart = false
         locatingSecondary = true
         readingSecondary = true
         locatingMain = false
@@ -268,6 +296,7 @@ public final class CueEngine {
     }
 
     private func clearSecondary() {
+        tappedSecondaryStart = false
         if readingSecondary { locatingMain = true }
         readingSecondary = false
         paragraphLead = []
@@ -415,6 +444,17 @@ public final class CueEngine {
 
     private func followSecondary() -> CueAlignment.Match? {
         guard consumed < snapshot.count else { return nil }
+        if tappedSecondaryStart {
+            // An explicit tap chooses this occurrence for the first fresh phrase, even if main has it too.
+            let start = secondaryTarget.dropFirst(displayedSecondaryOffset).prefix(4)
+            let fresh = snapshot[consumed...]
+            if fresh.count < start.count, start.starts(with: fresh) { return nil }
+            tappedSecondaryStart = false
+            if fresh.starts(with: start), let hit = secondaryMatch(through: snapshot.count) {
+                recordSecondary(hit)
+                if !readingSecondary || consumed == snapshot.count { return nil }
+            }
+        }
         if let main = mainReturn() {
             // One callback can contain the end of an answer and a different main sentence.
             if let prefix = secondaryMatch(through: main.start) { recordSecondary(prefix) }
