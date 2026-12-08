@@ -240,7 +240,6 @@ public final class CueEngine {
             return
         }
 
-        var openedKeyword = false
         for hit in hits {
             guard let id = hit.id else { continue }
             if activeAnswerID != id {
@@ -249,16 +248,16 @@ public final class CueEngine {
                 keywordSelected = true
                 consumed = hit.range.upperBound
                 canReacquire = true
-                openedKeyword = true
+            } else if !keywordSelected, !tappedSecondaryStart,
+                      secondaryMatch(through: hit.range.upperBound)?.speechEnd != hit.range.upperBound {
+                // A growing topic can already have opened this FAQ before its configured alias was complete.
+                keywordSelected = true
             }
             // The alias may also be printed in both scripts. Its echo cannot locate the main reader.
             keywordEchoEnd = hit.range.upperBound
         }
-        if openedKeyword {
-            if let answer = secondaryMatch(through: incoming.count) { recordSecondary(answer) }
-            return
-        }
-
+        // Only newly spoken words beyond the trigger can continue either script. This also handles
+        // an ASR packet containing the entire keyword followed by a separately identifiable main line.
         var returned: CueAlignment.Match?
         if readingSecondary {
             returned = followSecondary()

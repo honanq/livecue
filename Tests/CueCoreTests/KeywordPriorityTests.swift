@@ -12,6 +12,28 @@ final class KeywordPriorityTests: XCTestCase {
         CueEngine(document: ScriptDocument(title: "样稿", mainText: main, questions: questions))
     }
 
+    func testEarlyTopicMatchStillRequiresMainReadingAfterItsAliasCompletes() {
+        let reader = engine(lead + line + "收起样本", [faq]), id = UUID()
+        reader.ingest(String(alias.dropLast()), segmentID: id)
+        XCTAssertEqual(reader.activeAnswerID, faq.id)
+        reader.ingest(alias, segmentID: id)
+        let topic = alias + "聊聊蓝色编号"
+        reader.ingest(topic, segmentID: id)
+        XCTAssertEqual(reader.activeAnswerID, faq.id)
+        XCTAssertEqual(reader.progress.mainOffset, 0)
+        reader.ingest(topic + line, segmentID: id)
+        XCTAssertNil(reader.secondaryCard)
+        XCTAssertEqual(reader.progress.mainOffset, (lead + line).count)
+    }
+
+    func testOneRecognitionPacketShowsKeywordAnswerAndResumesAtConfirmedMainSuffix() {
+        let reader = engine(lead + alias + line + "收起样本", [faq])
+        reader.ingest(lead + alias + line, segmentID: UUID())
+        XCTAssertEqual(reader.displayedSecondaryCard?.text, faq.answer)
+        XCTAssertNil(reader.activeAnswerID)
+        XCTAssertEqual(reader.progress.mainOffset, (lead + alias + line).count)
+    }
+
     func testEverySplitOfMainSharedAliasOpensVerbatimAnswerAndResumesAtItsLine() {
         for split in 0...alias.count {
             let reader = engine(lead + alias + line + "收起样本", [faq]), id = UUID()
