@@ -39,6 +39,22 @@ struct SideCueIndex {
     private var exactQuestions: [String: [Int]] = [:]
     private var aliasLengths: Set<Int> = []
     private var aliases: [String: [Int]] = [:]
+    // Only configured keywords enter this trie. A nil owner on a terminal means two FAQs share it.
+    private struct KeywordNode {
+        var children: [Character: Int] = [:]
+        var exact = false
+        var terminal = false
+        var owner: UUID?
+    }
+
+    struct KeywordHit {
+        let id: UUID?
+        let range: Range<Int>
+        let exact: Bool
+    }
+
+    private var keywordNodes = [KeywordNode()]
+    private var longestKeyword = 0
     private var postings: [String: Posting] = [:]
 
     init(document: ScriptDocument, paragraphs: [String]) {
@@ -53,7 +69,8 @@ struct SideCueIndex {
                     exactQuestions[question, default: []].append(sources.count)
                 }
             }
-            for keyword in Set(faq.searchKeywords.map(CueText.normalized)) {
+            for keyword in Set(faq.searchKeywords.map(CueText.normalized)) where !keyword.isEmpty {
+                indexKeyword(keyword, for: faq.id)
                 indexSpoken(keyword, owner: -1)
                 let terms = Self.grams(in: keyword)
                 guard !terms.isEmpty else { continue }
@@ -76,6 +93,75 @@ struct SideCueIndex {
             bodyTerms[.paragraph(index)] = terms
             add(.paragraph(index), grams: terms)
         }
+    }
+
+    private mutating func indexKeyword(_ keyword: String, for id: UUID) {
+        var chars = Array(keyword)
+        insertKeyword(chars, id: id, exact: true)
+        // Allow one medial 的 between two multi-character Chinese terms, only in a short distinctive alias.
+        guard (4...12).contains(chars.count), Set(chars).count >= 4,
+              chars.allSatisfy({ $0.unicodeScalars.count == 1 && (0x3400...0x9FFF).contains($0.unicodeScalars.first!.value) }) else { return }
+        if let particle = chars.firstIndex(of: "的") {
+            guard particle >= 2, chars.count - particle >= 3, chars.lastIndex(of: "的") == particle else { return }
+            chars.remove(at: particle)
+            if Set(chars).count >= 4 { insertKeyword(chars, id: id, exact: false) }
+        } else {
+            for split in 2...(chars.count - 2) {
+                var variant = chars
+                variant.insert("的", at: split)
+                insertKeyword(variant, id: id, exact: false)
+            }
+        }
+    }
+
+    private mutating func insertKeyword(_ chars: [Character], id: UUID, exact: Bool) {
+        var node = 0
+        for char in chars.reversed() {
+            if let next = keywordNodes[node].children[char] { node = next }
+            else {
+                let next = keywordNodes.count
+                keywordNodes[node].children[char] = next
+                keywordNodes.append(KeywordNode())
+                node = next
+            }
+        }
+        if !keywordNodes[node].terminal || (exact && !keywordNodes[node].exact) {
+            keywordNodes[node].terminal = true
+            keywordNodes[node].exact = exact
+            keywordNodes[node].owner = id
+        } else if exact == keywordNodes[node].exact, keywordNodes[node].owner != id {
+            keywordNodes[node].owner = nil
+        }
+        longestKeyword = max(longestKeyword, chars.count)
+    }
+
+    /// The lookbehind completes aliases across cumulative partials. Edits must intersect the changed text.
+    func keywordHits(in speech: [Character], changed: Range<Int>, after frontier: Int, floor: Int) -> [KeywordHit] {
+        guard longestKeyword > 0, !changed.isEmpty, frontier < speech.count else { return [] }
+        let lower = max(frontier, changed.lowerBound, floor) + 1
+        let upper = min(speech.count, changed.upperBound + longestKeyword - 1)
+        guard lower <= upper else { return [] }
+        var result: [KeywordHit] = []
+        for end in lower...upper {
+            var node = 0
+            for start in stride(from: end - 1, through: max(floor, end - longestKeyword), by: -1) {
+                guard let next = keywordNodes[node].children[speech[start]] else { break }
+                node = next
+                let entry = keywordNodes[node]
+                guard entry.terminal, start < changed.upperBound else { continue }
+                let hit = KeywordHit(id: entry.owner, range: start..<end, exact: entry.exact)
+                if let last = result.last, last.range.overlaps(hit.range) {
+                    if last.exact != hit.exact {
+                        if hit.exact { result[result.count - 1] = hit }
+                    } else if hit.range.count > last.range.count {
+                        result[result.count - 1] = hit
+                    } else if hit.range.count == last.range.count, hit.id != last.id {
+                        result[result.count - 1] = KeywordHit(id: nil, range: last.range.lowerBound..<end, exact: hit.exact)
+                    }
+                } else { result.append(hit) }
+            }
+        }
+        return result
     }
 
     private mutating func indexSpoken(_ normalized: String, owner: Int) {

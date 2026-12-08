@@ -11,14 +11,16 @@ final class SideRoutingTests: XCTestCase {
                                  answer: "  彗星邮戳由观测站盖印，再用松脂封蜡妥善保存。  ")
     private let wax = FAQEntry(question: "松脂封蜡如何保存", keywords: ["松脂封蜡"], answer: "封好以后放在干燥的木箱里。")
 
-    private func engine(main: String? = nil, progress: CueProgress = CueProgress()) -> CueEngine {
+    private func engine(main: String? = nil, progress: CueProgress = CueProgress(), waxKeyword: Bool = true) -> CueEngine {
         let lines = [main ?? opening + continuation, nextLine, sideLine]
+        var wax = self.wax
+        if !waxKeyword { wax.keywords = [] }
         let document = ScriptDocument(title: "天文展览", mainText: lines.joined(separator: "\n\n"), questions: [stamp, wax])
         return CueEngine(document: document, progress: progress)
     }
 
     func testMixedMainAndNaturalQuestionOpenOriginalAnswerAtZero() {
-        let reader = engine()
+        let reader = engine(waxKeyword: false)
         let id = UUID()
         let speech = opening + "这张明信片能盖彗星邮戳吗"
         let deck = reader.mainCards(count: 4)
@@ -85,14 +87,14 @@ final class SideRoutingTests: XCTestCase {
         XCTAssertEqual(reader.progress, CueProgress(mainIndex: 1))
     }
 
-    func testSecondaryStaysPinnedThroughOtherKeywordsAndUnalignedPartials() {
-        let reader = engine()
+    func testSecondaryStaysPinnedThroughUnconfiguredTopicsAndUnalignedPartials() {
+        let reader = engine(waxKeyword: false)
         let id = UUID()
         let question = "彗星邮戳在哪里领取"
         reader.ingest(question, segmentID: id)
         let card = reader.secondaryCard
         XCTAssertEqual(card?.text, stamp.answer)
-        // This phrase is also a keyword for the wax FAQ, but occurs in the current answer itself.
+        // An unconfigured topic also appears in the current answer.
         let unrelated = question + "松脂封蜡"
         reader.ingest(unrelated, segmentID: id)
         XCTAssertEqual(reader.secondaryCard, card)
@@ -146,7 +148,7 @@ final class SideRoutingTests: XCTestCase {
         XCTAssertEqual(reader.progress.mainOffset, opening.count)
     }
 
-    func testLiteralMainKeywordDoesNotActivateCardTwoAcrossGrowingPartials() {
+    func testConfiguredMainKeywordOpensAnswerAcrossGrowingPartials() {
         let literal = "彗星邮戳装在紫色展柜之中"
         let reader = engine(main: literal)
         let id = UUID()
@@ -154,9 +156,10 @@ final class SideRoutingTests: XCTestCase {
         for letter in literal {
             speech.append(letter)
             reader.ingest(speech, segmentID: id)
-            XCTAssertNil(reader.secondaryCard)
+            if speech == "彗星邮戳" { XCTAssertEqual(reader.activeAnswerID, stamp.id) }
             XCTAssertNil(reader.notice)
         }
+        XCTAssertNil(reader.secondaryCard)
         XCTAssertEqual(reader.progress, CueProgress(mainIndex: 1))
     }
 

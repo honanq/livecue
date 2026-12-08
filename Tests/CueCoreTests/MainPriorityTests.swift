@@ -3,7 +3,7 @@ import XCTest
 import CueCore
 
 final class MainPriorityTests: XCTestCase {
-    private let shipping = FAQEntry(question: "运费如何计算", keywords: ["包邮"], answer: "结算页会列出费用。")
+    private let shipping = FAQEntry(question: "这款包邮吗", answer: "结算页会列出费用。")
     private let shippingCard = "先翻开桌上的商品目录，最后一页列着包邮地区。"
 
     private func engine(_ paragraphs: [String], questions: [FAQEntry] = [], mainIndex: Int = 0) -> CueEngine {
@@ -48,7 +48,7 @@ final class MainPriorityTests: XCTestCase {
         XCTAssertEqual(reader.progress, CueProgress(mainOffset: opening.count + continuation.count))
     }
 
-    func testOnlyCurrentParagraphCanClaimSharedFAQKeyword() {
+    func testOnlyCurrentParagraphCanClaimSharedFAQTopic() {
         let lines = ["沿着蓝色箭头就能到达出口。", shippingCard]
         for speech in ["这款包邮吗", "有人问这款包邮吗"] {
             let onTopic = engine(lines, questions: [shipping], mainIndex: 1)

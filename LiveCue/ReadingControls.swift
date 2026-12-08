@@ -85,10 +85,16 @@ struct ReadingSettings: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmServer = false
+    @State private var showingLibrary = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button { showingLibrary = true } label: {
+                        Label("我的话术", systemImage: "books.vertical")
+                    }
+                }
                 Section("阅读") {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack { Text("字号"); Spacer(); Text("\(Int(model.fontSize))").monospacedDigit().foregroundStyle(.secondary) }
@@ -115,6 +121,7 @@ struct ReadingSettings: View {
                 }.font(.subheadline)
             }
             .navigationTitle("提词设置").navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingLibrary) { LibraryView(model: model) }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .confirmationDialog("允许将音频发送给 Apple 识别？", isPresented: $confirmServer, titleVisibility: .visible) {
                 Button("允许在线识别") { model.allowServerRecognition = true }

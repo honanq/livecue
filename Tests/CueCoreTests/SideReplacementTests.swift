@@ -87,7 +87,7 @@ final class SideReplacementTests: XCTestCase {
         XCTAssertEqual(reader.activeAnswerID, old.id)
         XCTAssertEqual(reader.secondaryOffset, oldStart.count)
         reader.ingest("有几位正在提问" + "然后用松脂封蜡", segmentID: newID)
-        XCTAssertEqual(reader.activeAnswerID, old.id, "Reading an alias embedded in the current answer must keep that answer")
+        XCTAssertEqual(reader.activeAnswerID, wax.id, "A newly spoken alias selects its configured FAQ on either card")
         XCTAssertEqual(reader.progress, CueProgress())
     }
 }

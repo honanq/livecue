@@ -278,7 +278,7 @@ final class CueEngineTests: XCTestCase {
     }
 
     func testRhetoricalQuestionsDoNotAutomaticallyTriggerFAQ() {
-        let faq = FAQEntry(question: "为什么保温", keywords: ["保温"], answer: "保温来自杯体结构")
+        let faq = FAQEntry(question: "为什么保温", answer: "保温来自杯体结构")
         let line = "为什么保温因为采用双层结构"
         let engine = make([line, b], faq: [faq])
         engine.ingest(line, segmentID: UUID())
@@ -287,7 +287,7 @@ final class CueEngineTests: XCTestCase {
     }
 
     func testLiteralExplicitQuestionInCurrentScriptRemainsNarration() {
-        let faq = FAQEntry(question: "运费多少", keywords: ["运费"], answer: "全国包邮无需额外费用")
+        let faq = FAQEntry(question: "运费多少", answer: "全国包邮无需额外费用")
         let line = "有人问运费多少我们接着说明"
         let engine = make([line, b], faq: [faq])
         let id = UUID()

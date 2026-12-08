@@ -28,6 +28,13 @@ struct LibraryView: View {
                     Text("每段之间空一行。主线原文与答疑分别保存，提词内容不会被改写。")
                 }
                 Section("我的话术 · \(model.documents.count)") {
+                    if let current = model.currentDocument {
+                        NavigationLink {
+                            ScriptExportView(document: current)
+                        } label: {
+                            Label("导出当前话术（TXT）", systemImage: "square.and.arrow.up")
+                        }
+                    }
                     ForEach(model.documents) { document in
                         HStack(spacing: 12) {
                             Button {
@@ -110,14 +117,17 @@ struct DocumentEditor: View {
                 Section {
                     ForEach($document.questions) { $entry in
                         VStack(alignment: .leading, spacing: 10) {
+                            Text("观众问题").font(.caption).foregroundStyle(.secondary)
                             TextField("观众可能问什么？", text: $entry.question, axis: .vertical)
-                                .font(.headline)
-                            TextField("关键词，用逗号分隔", text: Binding(get: { entry.keywords.joined(separator: ", ") }, set: {
+                                .font(.headline).accessibilityLabel("观众问题")
+                            Text("匹配关键词").font(.caption).foregroundStyle(.secondary)
+                            TextField("多个关键词用逗号分隔", text: Binding(get: { entry.keywords.joined(separator: ", ") }, set: {
                                 entry.keywords = FAQEntry.keywordFields($0)
                             }))
-                            .font(.subheadline)
+                            .font(.subheadline).accessibilityLabel("匹配关键词")
+                            Text("回答原文").font(.caption).foregroundStyle(.secondary)
                             TextField("可以直接念的回答原文", text: $entry.answer, axis: .vertical)
-                                .lineLimit(3...12).autocorrectionDisabled()
+                                .lineLimit(3...12).autocorrectionDisabled().accessibilityLabel("回答原文")
                             Button("移除此答疑", role: .destructive) {
                                 document.questions.removeAll { $0.id == entry.id }
                             }.font(.caption).frame(minHeight: 44)
@@ -126,8 +136,12 @@ struct DocumentEditor: View {
                     Button { document.questions.append(FAQEntry(question: "", answer: "")) } label: {
                         Label("添加答疑", systemImage: "plus.circle")
                     }
-                } header: { Text("答疑库") } footer: {
-                    Text("关键词帮助匹配同一卖点；只展示你写下的答案，不会生成新说法。")
+                } header: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("答疑库")
+                        Text("给每条答疑填写独有的关键词，例如“洗杯子”。收听时说出这个词，匹配后卡片二会显示这条回答原文。")
+                            .textCase(nil)
+                    }
                 }
             }
             .navigationTitle(isNew ? "准备话术" : "编辑话术").navigationBarTitleDisplayMode(.inline)

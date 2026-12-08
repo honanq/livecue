@@ -237,6 +237,56 @@ final class FollowReadingScreenTests: XCTestCase {
         XCTAssertEqual(first.contentOffset.y, mainY, accuracy: 1)
     }
 
+    func testExportedKeywordsReimportAndInterruptAMatchingMainSentence() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let model = AppModel(libraryDirectory: directory)
+        defer {
+            model.pauseAndSave()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let lead = "我们先看看这块布样。"
+        let keyword = "黑色线头"
+        let nextWords = "翻到背面再看蓝色编号"
+        let main = lead + keyword + "，" + nextWords + "，接着讲另外一个样本。"
+        let entry = FAQEntry(question: "布样细节", keywords: ["示范记号", keyword], answer: "  对照样本 A-03。\n第二行照原样展示。")
+        let doc = ScriptDocument(title: "布样演练", mainText: main, questions: [entry])
+        let file = directory.appendingPathComponent("布样演练.txt")
+        try Data(ScriptParser.export(doc).utf8).write(to: file)
+        let imported = try TXTImport.read(file)
+        XCTAssertEqual(imported.mainText, main)
+        XCTAssertEqual(imported.questions.first?.searchKeywords, entry.searchKeywords)
+        XCTAssertEqual(imported.questions.first?.answer, entry.answer)
+        model.upsert(imported)
+
+        let screen = UIHostingController(rootView: PrompterView(model: model))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = screen
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        let deliver = try XCTUnwrap(model.speech.onTranscript)
+        let segment = UUID()
+        deliver(lead, segment)
+        XCTAssertFalse(model.isReadingSecondary)
+        for partial in ["黑", "黑色", "黑色线", keyword] { deliver(lead + partial, segment) }
+        let showed = await eventually {
+            model.isReadingSecondary && self.scroll(in: screen.view, identifier: "livecue.secondaryCards")?.cardViews.first?.textView.textStorage.string == entry.answer
+        }
+        XCTAssertTrue(showed, "A configured keyword alone must open its saved answer even when it is also the next main phrase")
+        XCTAssertEqual(model.secondaryOffset, 0)
+        deliver(lead + keyword + "。", segment)
+        XCTAssertTrue(model.isReadingSecondary, "A punctuation-only revision is not a return to the main script")
+        deliver(lead + keyword + nextWords, segment)
+        let returned = await eventually {
+            !model.isReadingSecondary && model.cards.first?.text == main &&
+                model.progress.mainOffset == CueText.normalized(lead + keyword + nextWords).count
+        }
+        XCTAssertTrue(returned, "New main text after the keyword must take the reader back to the actual spoken line")
+        XCTAssertEqual(model.secondaryCard?.text, entry.answer)
+    }
+
     private func scroll(in view: UIView, identifier: String? = nil) -> ReadingCardsScrollView? {
         if let result = view as? ReadingCardsScrollView, identifier == nil || result.accessibilityIdentifier == identifier { return result }
         for child in view.subviews {

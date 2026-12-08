@@ -54,6 +54,11 @@ public final class CueEngine {
     // A topic can be resolved before there are enough words to align a reading position.
     private var mainTopicEnd = 0
     private var controlFrontier = 0
+    // Keep the longest partial through a rollback so restoring a previously heard alias is silent.
+    private var keywordSnapshot: [Character] = []
+    private var keywordFence = 0
+    private var keywordSelected = false
+    private var keywordEchoEnd = 0
     // Retain the confirmed prefix across an ASR rollback and its subsequent restoration.
     private var retracted: ArraySlice<Character> = []
     private var canReacquire = true
@@ -203,6 +208,9 @@ public final class CueEngine {
                 consumed = 0
                 mainTopicEnd = 0
                 controlFrontier = 0
+                keywordSnapshot = []
+                keywordFence = 0
+                keywordEchoEnd = 0
             }
         }
         guard incoming != snapshot else { return }
@@ -218,6 +226,8 @@ public final class CueEngine {
         consumed = max(restored, remap(consumed, from: snapshot, to: incoming))
         mainTopicEnd = remap(mainTopicEnd, from: snapshot, to: incoming)
         let oldControl = max(restored, remap(controlFrontier, from: snapshot, to: incoming))
+        let hits = freshKeywords(in: incoming)
+        keywordEchoEnd = remap(keywordEchoEnd, from: snapshot, to: incoming)
         snapshot = incoming
         controlFrontier = incoming.count
         questionMarkEnd = transcript.lastIndex(where: { $0 == "？" || $0 == "?" }).map {
@@ -227,6 +237,25 @@ public final class CueEngine {
         let restartWords = Array("从头再讲一遍")
         if let range = lastOccurrence(restartWords, in: incoming), range.upperBound > oldControl {
             restart()
+            return
+        }
+
+        var openedKeyword = false
+        for hit in hits {
+            guard let id = hit.id else { continue }
+            if activeAnswerID != id {
+                if !readingSecondary { confirmMainPrefix(through: hit.range.upperBound) }
+                openSecondary(.faq(id))
+                keywordSelected = true
+                consumed = hit.range.upperBound
+                canReacquire = true
+                openedKeyword = true
+            }
+            // The alias may also be printed in both scripts. Its echo cannot locate the main reader.
+            keywordEchoEnd = hit.range.upperBound
+        }
+        if openedKeyword {
+            if let answer = secondaryMatch(through: incoming.count) { recordSecondary(answer) }
             return
         }
 
@@ -271,7 +300,49 @@ public final class CueEngine {
         consumed = incoming.count
     }
 
+    private func freshKeywords(in incoming: [Character]) -> [SideCueIndex.KeywordHit] {
+        let old = keywordSnapshot
+        guard !old.starts(with: incoming) else { return [] }
+        var prefix = 0
+        while prefix < min(old.count, incoming.count), old[prefix] == incoming[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < min(old.count, incoming.count) - prefix,
+              old[old.count - 1 - suffix] == incoming[incoming.count - 1 - suffix] { suffix += 1 }
+        keywordFence = remap(keywordFence, from: old, to: incoming)
+        keywordSnapshot = incoming
+        let changed = prefix..<(incoming.count - suffix)
+        // A rewritten historical prefix is not new speech. The live tail may itself be corrected into an alias.
+        let oldFrontier = remap(old.count, from: old, to: incoming)
+        var frontier = min(oldFrontier, old.count)
+        if old.count - prefix <= 12, suffix <= 6, oldFrontier == incoming.count {
+            frontier = max(prefix, min(consumed, incoming.count - 1))
+        } else if oldFrontier < incoming.count {
+            frontier = oldFrontier
+        }
+        return sideIndex.keywordHits(in: incoming, changed: changed, after: frontier, floor: keywordFence)
+    }
+
+    private func confirmMainPrefix(through end: Int) {
+        guard !main.isEmpty, consumed < end else { return }
+        let speech = Array(snapshot[..<end])
+        for _ in 0..<3 {
+            let offset = progress.mainOffset
+            guard let match = CueAlignment.match(main[progress.mainIndex], offset: offset, evidence: mainEvidence,
+                    speech: speech, consumed: consumed, canReacquire: canReacquire),
+                  isClear(match, from: offset) || isAdjacent(match, from: offset) ||
+                    (match.offset == offset + 1 && match.speechEnd == consumed + 1 && match.speechEnd == end && !mainEvidence.isEmpty) else { return }
+            consumed = match.speechEnd
+            progress.mainOffset = match.offset
+            mainEvidence = match.evidence
+            guard match.completed else { return }
+            let cycle = progress.cycle
+            advanceMain()
+            if progress.cycle != cycle { return }
+        }
+    }
+
     private func openSecondary(_ source: SideSource) {
+        keywordSelected = false
         if displayedSource != source {
             switch source {
             case let .paragraph(index): secondaryTarget = main[index]
@@ -327,6 +398,8 @@ public final class CueEngine {
     private func fence() {
         consumed = snapshot.count
         controlFrontier = snapshot.count
+        // A tap also fences partial aliases and any temporarily retracted speech.
+        keywordFence = keywordSnapshot.count
         canReacquire = false
     }
 
@@ -428,11 +501,12 @@ public final class CueEngine {
     private func mainReturn() -> Located? {
         guard !main.isEmpty, consumed < snapshot.count else { return nil }
         let target = main[progress.mainIndex]
+        let returnFloor = max(consumed, keywordEchoEnd)
         if mainAnchors == nil { mainAnchors = AnchorIndex(target) }
-        let exact = mainAnchors?.locate(snapshot, from: consumed, minimum: 6)
+        let exact = mainAnchors?.locate(snapshot, from: returnFloor, minimum: 6)
         let offset = progress.mainOffset
         guard let near = CueAlignment.match(target, offset: offset, evidence: mainEvidence, speech: snapshot,
-                                            consumed: consumed, canReacquire: false) else { return exact }
+                                            consumed: returnFloor, canReacquire: false) else { return exact }
         if let exact = exact, exact.match.speechEnd >= near.speechEnd { return exact }
         let next = (progress.mainIndex + 1) % main.count
         let opening = main[next].prefix(4)
@@ -506,6 +580,7 @@ public final class CueEngine {
     }
 
     private func keepMainTopic(through end: Int, startingAt lowerBound: Int = 0) -> Bool {
+        guard !(readingSecondary && keywordSelected) else { return false }
         let start = max(consumed, mainTopicEnd, lowerBound, end - 64)
         guard start < end, sideIndex.matchesMainTopic(String(snapshot[start..<end]), paragraph: progress.mainIndex) else { return false }
         mainTopicEnd = end

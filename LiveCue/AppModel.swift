@@ -116,7 +116,9 @@ final class AppModel: ObservableObject {
             $0.text.components(separatedBy: separators)
         }.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
             .filter { $0.count >= 2 }
-        let questions = document.questions.flatMap { [$0.question] + $0.searchKeywords }
+        // Put one short trigger from each FAQ in the device recognizer's limited hint list first.
+        let shortTriggers = document.questions.compactMap { $0.searchKeywords.min { $0.count < $1.count } }
+        let questions = shortTriggers + document.questions.flatMap { $0.searchKeywords + [$0.question] }
         var hints: [String] = ["从头再讲一遍"]
         var seen = Set(hints)
         // Give both the script and audience vocabulary room in the recognizer's limited list.
