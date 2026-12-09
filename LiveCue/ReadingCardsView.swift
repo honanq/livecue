@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import CueCore
 
 @MainActor
@@ -12,6 +13,7 @@ struct ReadingCardsView: UIViewRepresentable {
     let followEnabled: Bool
     let followRevision: Int
     var isParked = false
+    var browseCards: [CueCard]? = nil
     var scrollIdentifier: String? = nil
     var onSeek: ((String, Int) -> Bool)? = nil
     let onManualScroll: () -> Void
@@ -29,7 +31,7 @@ struct ReadingCardsView: UIViewRepresentable {
         view.apply(cards: cards, fontSize: fontSize, mainOffset: mainOffset,
                    activeOffset: activeOffset, activeAnswerID: activeAnswerID,
                    followEnabled: followEnabled, followRevision: followRevision,
-                   reduceMotion: reduceMotion, isParked: isParked)
+                   reduceMotion: reduceMotion, isParked: isParked, browseCards: browseCards)
     }
 }
 
@@ -222,6 +224,15 @@ final class ReadingCardView: UIView {
     }
 }
 
+/// Remember the glyph under the finger at touch-down; an automatic scroll during the hold must not select its replacement.
+private final class ReadingHoldGesture: UILongPressGestureRecognizer {
+    var capture: ((CGPoint) -> Void)?
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let touch = touches.first, let view { capture?(touch.location(in: view)) }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
 @MainActor
 final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     var onSeek: ((String, Int) -> Bool)?
@@ -231,6 +242,14 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     private(set) var cardViews: [ReadingCardView] = []
     private(set) var isFollowPaused = false
     private var cards: [CueCard] = []
+    private var wholeScript: [CueCard]?
+    private var browsingAll = false
+    private var rowTops: [CGFloat] = [] // includes one sentinel; TextKit refines estimates near the viewport
+    private var layoutWidth: CGFloat = 0
+    private var layoutFont: CGFloat = 0
+    private var layingOutRows = false
+    private var hold: ReadingHoldGesture?
+    private var heldTarget: (String, Int)?
     private var followEnabled = false
     private var followRevision: Int?
     private var reduceMotion = false
@@ -266,13 +285,52 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         seekFromTap(at: tap.location(in: self))
     }
 
+    private func configureHold(enabled: Bool) {
+        if !enabled {
+            if let hold { removeGestureRecognizer(hold); self.hold = nil; heldTarget = nil }
+        } else if hold == nil {
+            let g = ReadingHoldGesture(target: self, action: #selector(held(_:)))
+            g.minimumPressDuration = 1
+            g.numberOfTouchesRequired = 1
+            g.allowableMovement = 10
+            g.delaysTouchesBegan = false
+            g.cancelsTouchesInView = false
+            g.capture = { [weak self] point in
+                self?.heldTarget = self?.target(at: point).map { ($0.0.card.id, $0.1) }
+            }
+            addGestureRecognizer(g)
+            hold = g
+        }
+    }
+
+    @objc private func held(_ gesture: ReadingHoldGesture) {
+        guard gesture.state == .began, let initial = heldTarget else { return }
+        let point = gesture.location(in: self)
+        guard let (view, offset) = target(at: point), view.card.id == initial.0, offset == initial.1 else { return }
+        seekFromLongPress(at: point)
+    }
+
+    private func target(at point: CGPoint) -> (ReadingCardView, Int)? {
+        guard bounds.contains(point), let card = cardViews.first(where: { $0.frame.contains(point) }),
+              let offset = card.normalizedOffset(at: convert(point, to: card)) else { return nil }
+        return (card, offset)
+    }
+
+    @discardableResult
+    func seekFromLongPress(at point: CGPoint) -> Bool {
+        guard wholeScript != nil else { return false }
+        return seekAtPoint(point)
+    }
+
     @discardableResult
     func seekFromTap(at point: CGPoint) -> Bool {
-        guard isFollowPaused || !followEnabled, !isDragging,
-              panGestureRecognizer.state != .began, panGestureRecognizer.state != .changed,
-              let onSeek, bounds.contains(point),
-              let card = cardViews.first(where: { $0.frame.contains(point) }),
-              let offset = card.normalizedOffset(at: convert(point, to: card)) else { return false }
+        guard isFollowPaused || !followEnabled else { return false }
+        return seekAtPoint(point)
+    }
+
+    private func seekAtPoint(_ point: CGPoint) -> Bool {
+        guard !isDragging, panGestureRecognizer.state != .began, panGestureRecognizer.state != .changed,
+              let onSeek, let (card, offset) = target(at: point) else { return false }
         let revision = followRevision
         guard onSeek(card.card.id, offset) else { return false }
         manualScrollGeneration &+= 1
@@ -294,19 +352,41 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
 
     func apply(cards: [CueCard], fontSize: Double, mainOffset: Int, activeOffset: Int,
                activeAnswerID: UUID?, followEnabled: Bool, followRevision: Int,
-               reduceMotion: Bool, isParked: Bool = false) {
+               reduceMotion: Bool, isParked: Bool = false, browseCards: [CueCard]? = nil) {
         // Pane follow revisions advance with wrapping arithmetic. A queued older snapshot can't undo a seek.
         if let last = self.followRevision, (followRevision &- last) < 0 { return }
+        let switchedScript = wholeScript?.first?.id != browseCards?.first?.id
+        wholeScript = browseCards
+        configureHold(enabled: browseCards != nil)
         let deck = Array(cards.prefix(5))
-        let firstChanged = self.cards.first?.id != deck.first?.id
-        let revisionChanged = self.followRevision != followRevision
         let incomingOffset = deck.first?.isAnswer == true ? activeOffset : mainOffset
-        let committingSeek = pendingSeek != nil
-        if let seek = pendingSeek, deck == self.cards, !revisionChanged,
+        if let seek = pendingSeek, self.followRevision == followRevision, !switchedScript,
            !followEnabled || deck.first != seek.card.card || incomingOffset != seek.offset {
-            // A pre-tap SwiftUI snapshot must not briefly restore the old card or reading line.
             return
         }
+        if browsingAll {
+            let resuming = pendingSeek != nil || self.followRevision != followRevision ||
+                (!self.followEnabled && followEnabled) || (self.isParked && !isParked)
+            if !resuming && !switchedScript {
+                self.cards = deck
+                self.followEnabled = followEnabled
+                self.isParked = isParked
+                self.reduceMotion = reduceMotion
+                readingOffset = mainOffset
+                lastFontSize = CGFloat(fontSize.isFinite ? max(12, min(96, fontSize)) : 32)
+                setNeedsLayout()
+                return
+            }
+            browsingAll = false
+            rowTops.removeAll()
+            self.cards = [] // Restore the live deck even when its first card did not change.
+            forceFollow = true
+            positionImmediately = true
+            manualAnchor = nil
+        }
+        let firstChanged = self.cards.first?.id != deck.first?.id
+        let revisionChanged = self.followRevision != followRevision
+        let committingSeek = pendingSeek != nil
         pendingSeek = nil
         let resumed = !self.followEnabled && followEnabled
         let parking = !self.isParked && isParked
@@ -360,9 +440,104 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         layoutIfNeeded()
     }
 
+    private func row(at y: CGFloat) -> Int {
+        var lo = 0, hi = rowTops.count - 1
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            if rowTops[mid] <= y { lo = mid } else { hi = mid }
+        }
+        return lo
+    }
+
+    private func estimateRows(_ script: [CueCard], width: CGFloat) {
+        layoutWidth = width
+        layoutFont = lastFontSize
+        let perLine = max(1, Int((width - 48) / max(1, lastFontSize)))
+        rowTops = [4]
+        rowTops.reserveCapacity(script.count + 1)
+        var top: CGFloat = 4
+        for card in script {
+            let lines = max(1, (card.text.utf16.count + perLine - 1) / perLine)
+            top += 62 + CGFloat(lines) * lastFontSize * 1.45
+            rowTops.append(top)
+        }
+    }
+
+    private func beginFullBrowse() {
+        guard !browsingAll, let script = wholeScript, !script.isEmpty, bounds.width > 36 else { return }
+        let anchor = cardViews.first(where: { $0.frame.maxY > bounds.minY }) ?? cardViews.last
+        let index = anchor.flatMap { view in script.firstIndex { $0.id == view.card.id } ?? script.firstIndex { $0.text == view.card.text } } ?? 0
+        let inside = anchor.map { contentOffset.y - $0.frame.minY } ?? 0
+        browsingAll = true
+        layingOutRows = true
+        let width = bounds.width - 36
+        estimateRows(script, width: width)
+        // Keep the paragraph already under the finger, including when resuming mid-document.
+        if let anchor {
+            let delta = anchor.frame.height + 14 - (rowTops[index + 1] - rowTops[index])
+            if delta != 0 { for i in (index + 1)..<rowTops.count { rowTops[i] += delta } }
+        }
+        updateBrowseExtent()
+        setContentOffset(CGPoint(x: 0, y: max(0, rowTops[index] + inside)), animated: false)
+        layingOutRows = false
+        layoutBrowseRows(script)
+    }
+
+    private func updateBrowseExtent() {
+        let height = (rowTops.last ?? 4) - 14 + max(16, bounds.height * 2 / 3)
+        let size = CGSize(width: bounds.width, height: max(bounds.height, height))
+        if contentSize != size { contentSize = size }
+    }
+
+    private func layoutBrowseRows(_ script: [CueCard]) {
+        guard !layingOutRows, !script.isEmpty else { return }
+        layingOutRows = true
+        defer { layingOutRows = false }
+        let width = max(1, bounds.width - 36)
+        if layoutWidth != width || layoutFont != lastFontSize {
+            let index = row(at: bounds.minY)
+            let previousHeight = max(1, rowTops[index + 1] - rowTops[index])
+            let fraction = max(0, min(1, (bounds.minY - rowTops[index]) / previousHeight))
+            estimateRows(script, width: width)
+            updateBrowseExtent()
+            setContentOffset(CGPoint(x: 0, y: rowTops[index] + fraction * (rowTops[index + 1] - rowTops[index])), animated: false)
+        }
+        let anchorIndex = row(at: bounds.minY)
+        let offset = contentOffset.y
+        let lower = row(at: max(0, offset - bounds.height))
+        let upper = row(at: offset + bounds.height * 2)
+        let previous = cardViews
+        var visible: [ReadingCardView] = []
+        var delta: CGFloat = 0, beforeAnchor: CGFloat = 0
+        for i in lower...upper {
+            let item = script[i]
+            let view = previous.first(where: { $0.card.id == item.id }) ?? ReadingCardView(card: item)
+            if view.superview == nil { addSubview(view) }
+            let current = item.id == cards.first?.id
+            view.apply(fontSize: lastFontSize, isCurrent: current, normalizedOffset: current ? readingOffset : 0)
+            let height = view.height(for: width)
+            let oldHeight = rowTops[i + 1] - rowTops[i]
+            rowTops[i] += delta
+            view.frame = CGRect(x: 18, y: rowTops[i], width: width, height: height)
+            delta += height + 14 - oldHeight
+            if i < anchorIndex { beforeAnchor = delta }
+            visible.append(view)
+        }
+        if delta != 0 { for i in (upper + 1)..<rowTops.count { rowTops[i] += delta } }
+        for view in previous where !visible.contains(where: { $0 === view }) { view.removeFromSuperview() }
+        cardViews = visible
+        updateBrowseExtent()
+        if abs(beforeAnchor) > 0.001 { setContentOffset(CGPoint(x: 0, y: offset + beforeAnchor), animated: false) }
+        if row(at: bounds.maxY) > upper { setNeedsLayout() }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
+        if browsingAll, let script = wholeScript {
+            layoutBrowseRows(script)
+            return
+        }
         if lastSize != bounds.size {
             if lastSize.width != bounds.width { rememberManualLine() }
             if !isParked || lastSize.width != bounds.width { forceFollow = true }
@@ -444,6 +619,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         manualAnchor = nil
         pendingSeek = nil
         setContentOffset(contentOffset, animated: false)
+        beginFullBrowse()
         guard !isFollowPaused else { return }
         isFollowPaused = true
         manualScrollGeneration &+= 1

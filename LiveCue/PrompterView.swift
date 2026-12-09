@@ -124,7 +124,7 @@ struct PrompterView: View {
 
     private var mainPane: some View {
         VStack(spacing: 0) {
-            paneHeader(title: "卡片一", role: "主线", current: !model.isReadingSecondary && !model.cards.isEmpty,
+            paneHeader(title: "卡片一", role: "主线 · 长按选位", current: !model.isReadingSecondary && !model.cards.isEmpty,
                        browsing: !mainFollow.enabled, resume: resumeMain)
             if model.cards.isEmpty {
                 ContentUnavailableView {
@@ -138,7 +138,8 @@ struct PrompterView: View {
                 ReadingCardsView(cards: model.cards, fontSize: model.fontSize,
                                  mainOffset: model.progress.mainOffset, activeOffset: 0, activeAnswerID: nil,
                                  followEnabled: mainFollow.enabled, followRevision: mainFollow.revision,
-                                 isParked: model.isReadingSecondary, scrollIdentifier: "livecue.mainCards",
+                                 isParked: model.isReadingSecondary, browseCards: model.browseCards,
+                                 scrollIdentifier: "livecue.mainCards",
                                  onSeek: { id, offset in
                                      guard model.seek(cardID: id, offset: offset) else { return false }
                                      resumeMain()

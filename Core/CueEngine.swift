@@ -96,13 +96,44 @@ public final class CueEngine {
         var index = progress.mainIndex
         var cycle = progress.cycle
         while cards.count < count {
-            let suffix = cycle == Int.max ? "-\(cards.count)" : ""
-            cards.append(CueCard(id: "main-\(document.id)-\(cycle)-\(index)\(suffix)",
-                                 text: paragraphs[index], isAnswer: false))
+            var card = mainCard(at: index, cycle: cycle)
+            if cycle == Int.max, cards.contains(where: { $0.id == card.id }) {
+                // The lap counter is saturated, but each visible repetition still needs a distinct ID.
+                card = CueCard(id: "\(card.id)-\(cards.count)", text: card.text, isAnswer: false)
+            }
+            cards.append(card)
             index += 1
             if index == paragraphs.count { index = 0; cycle = increment(cycle) }
         }
         return cards
+    }
+
+    private func mainCard(at index: Int, cycle: Int) -> CueCard {
+        CueCard(id: "main-\(document.id)-\(cycle)-\(index)", text: paragraphs[index], isAnswer: false)
+    }
+
+    /// One copy of every original paragraph in document order, independent of the rolling follow deck.
+    public func mainBrowseCards() -> [CueCard] {
+        paragraphs.indices.map { mainCard(at: $0, cycle: progress.cycle) }
+    }
+
+    /// Select a paragraph from the complete current script, including ones before the bookmark.
+    @discardableResult
+    public func seekMainParagraph(at index: Int, cardID: String, offset: Int) -> Bool {
+        guard main.indices.contains(index), main[index].indices.contains(offset),
+              mainCard(at: index, cycle: progress.cycle).id == cardID else { return false }
+        selectMain(index: index, cycle: progress.cycle, offset: offset)
+        return true
+    }
+
+    private func selectMain(index: Int, cycle: Int, offset: Int) {
+        clearSecondary()
+        if index != progress.mainIndex { mainAnchors = nil }
+        progress = CueProgress(mainIndex: index, mainOffset: offset, cycle: cycle)
+        mainEvidence = Array(main[index][max(0, offset - 6)..<offset])
+        locatingMain = false
+        notice = nil
+        fence()
     }
 
     /// Select the first unread character of a displayed card, not just its viewport.
@@ -118,13 +149,13 @@ public final class CueEngine {
         } else {
             // Use the deck's IDs: the same paragraph may appear in more than one loop.
             guard let slot = mainCards(count: 5).firstIndex(where: { $0.id == cardID }) else { return false }
-            let index = (progress.mainIndex + slot) % main.count
+            let position = progress.mainIndex + slot
+            let index = position % main.count
             guard main[index].indices.contains(offset) else { return false }
-            clearSecondary()
-            for _ in 0..<slot { advanceMain() }
-            locatingMain = false
-            progress.mainOffset = offset
-            mainEvidence = Array(main[index][max(0, offset - 6)..<offset])
+            let laps = position / main.count
+            let cycle = progress.cycle + min(laps, Int.max - progress.cycle)
+            selectMain(index: index, cycle: cycle, offset: offset)
+            return true
         }
         notice = nil
         fence() // The cumulative transcription before the tap is not a new reading of this position.

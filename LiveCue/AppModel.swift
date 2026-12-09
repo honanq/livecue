@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var documents: [ScriptDocument] = []
     @Published private(set) var selectedID: UUID?
     @Published private(set) var cards: [CueCard] = []
+    @Published private(set) var browseCards: [CueCard] = []
     @Published private(set) var notice: String?
     @Published private(set) var progress = CueProgress()
     @Published private(set) var isReadingSecondary = false
@@ -166,8 +167,13 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func seek(cardID: String, offset: Int) -> Bool {
-        guard (cards.contains { $0.id == cardID } || secondaryCard?.id == cardID),
-              engine?.seek(cardID: cardID, offset: offset) == true else { return false }
+        guard let engine else { return false }
+        if let index = browseCards.firstIndex(where: { $0.id == cardID }) {
+            guard engine.seekMainParagraph(at: index, cardID: cardID, offset: offset) else { return false }
+        } else {
+            guard (cards.contains { $0.id == cardID } || secondaryCard?.id == cardID),
+                  engine.seek(cardID: cardID, offset: offset) else { return false }
+        }
         refresh()
         return true
     }
@@ -191,10 +197,14 @@ final class AppModel: ObservableObject {
         } else {
             engine = nil
         }
-        refresh()
+        refresh(rebuildBrowseCards: true)
     }
 
-    private func refresh() {
+    private func refresh(rebuildBrowseCards: Bool = false) {
+        let newCycle = engine?.progress.cycle ?? 1
+        if rebuildBrowseCards || progress.cycle != newCycle {
+            browseCards = engine?.mainBrowseCards() ?? []
+        }
         let updated = engine?.mainCards(count: batchSize) ?? []
         if cards != updated { cards = updated }
         let readingSecondary = engine?.secondaryCard != nil

@@ -102,7 +102,7 @@ struct ReadingSettings: View {
                         Text("把下一句话，稳稳接住。")
                             .font(.system(size: model.fontSize)).lineLimit(3)
                     }.padding(.vertical, 6)
-                    Picker("每批话术", selection: $model.batchSize) {
+                    Picker("跟读预载", selection: $model.batchSize) {
                         ForEach(3...5, id: \.self) { Text("\($0) 段").tag($0) }
                     }
                 }
