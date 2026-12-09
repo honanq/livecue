@@ -46,7 +46,7 @@ struct PrompterView: View {
                 .background(CueTheme.pale)
             }
             if showTranscript { TranscriptDetails(speech: model.speech) }
-            cardArea
+            cardArea.id(model.scriptRevision)
             Divider()
             ListeningDock(speech: model.speech, canNavigate: !model.cards.isEmpty,
                           hasSecondary: model.isReadingSecondary, previous: model.previous,
@@ -67,7 +67,7 @@ struct PrompterView: View {
             case .questions: QuestionPanel(model: model)
             }
         }
-        .onChange(of: model.selectedID) { _, _ in
+        .onChange(of: model.scriptRevision) { _, _ in
             resumeMain()
             secondaryFollow.resume()
         }

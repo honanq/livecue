@@ -9,6 +9,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var selectedID: UUID?
     @Published private(set) var cards: [CueCard] = []
     @Published private(set) var browseCards: [CueCard] = []
+    private(set) var scriptRevision = 0
     @Published private(set) var notice: String?
     @Published private(set) var progress = CueProgress()
     @Published private(set) var isReadingSecondary = false
@@ -192,6 +193,7 @@ final class AppModel: ObservableObject {
     }
 
     private func rebuildEngine() {
+        scriptRevision &+= 1
         if let document = currentDocument {
             engine = CueEngine(document: document, progress: savedProgress[document.id.uuidString] ?? CueProgress())
         } else {

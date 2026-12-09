@@ -83,6 +83,53 @@ final class WholeScriptFollowScreenTests: XCTestCase {
         XCTAssertEqual(model.progress, CueProgress(cycle: 2))
     }
 
+    func testBrowseFromMiddleKeepsVisibleLineAndMaterializesOnlyNearbyParagraphs() throws {
+        let rows = (0..<300).map { CueCard(id: "row-\($0)", text: "第\($0)段。木桥旁的铜钟静静挂在梁上。", isAnswer: false) }
+        let pane = ReadingCardsScrollView()
+        pane.frame = CGRect(x: 0, y: 0, width: 350, height: 320)
+        let live = Array(rows[157...159])
+        pane.apply(cards: live, fontSize: 32, mainOffset: 2, activeOffset: 0, activeAnswerID: nil,
+                   followEnabled: true, followRevision: 0, reduceMotion: true, browseCards: rows)
+        pane.layoutIfNeeded()
+        let middle = try XCTUnwrap(pane.cardViews.first)
+        let y = middle.frame.minY - pane.contentOffset.y
+        pane.scrollViewWillBeginDragging(pane)
+        pane.layoutIfNeeded()
+        XCTAssertTrue(pane.cardViews.contains(where: { $0 === middle }))
+        XCTAssertEqual(middle.frame.minY - pane.contentOffset.y, y, accuracy: 1)
+        XCTAssertLessThan(pane.cardViews.count, 30)
+        pane.setContentOffset(.zero, animated: false)
+        pane.setNeedsLayout(); pane.layoutIfNeeded()
+        XCTAssertEqual(pane.cardViews.first?.card, rows.first)
+        for _ in 0..<3 {
+            pane.setContentOffset(CGPoint(x: 0, y: pane.contentSize.height - pane.bounds.height), animated: false)
+            pane.setNeedsLayout(); pane.layoutIfNeeded()
+        }
+        XCTAssertEqual(pane.cardViews.last?.card, rows.last)
+        XCTAssertLessThan(pane.cardViews.count, 30)
+    }
+
+    func testMainHoldAlsoSeeksDuringAutomaticFollowAndIgnoresTheCardMargin() throws {
+        let card = CueCard(id: "row", text: "从这里观察木雕细节。", isAnswer: false)
+        let pane = ReadingCardsScrollView()
+        pane.frame = CGRect(x: 0, y: 0, width: 390, height: 280)
+        pane.apply(cards: [card], fontSize: 28, mainOffset: 0, activeOffset: 0, activeAnswerID: nil,
+                   followEnabled: true, followRevision: 0, reduceMotion: true, browseCards: [card])
+        pane.layoutIfNeeded()
+        let view = try XCTUnwrap(pane.cardViews.first)
+        let text = view.textView, manager = text.layoutManager
+        manager.ensureLayout(for: text.textContainer)
+        let glyph = manager.glyphIndexForCharacter(at: 3)
+        let r = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: text.textContainer)
+        let point = text.convert(CGPoint(x: r.midX, y: r.midY), to: pane)
+        var hits = [Int]()
+        pane.onSeek = { id, offset in XCTAssertEqual(id, card.id); hits.append(offset); return true }
+        XCTAssertFalse(pane.seekFromTap(at: point))
+        XCTAssertFalse(pane.seekFromLongPress(at: CGPoint(x: 0, y: point.y)))
+        XCTAssertTrue(pane.seekFromLongPress(at: point))
+        XCTAssertEqual(hits, [3])
+    }
+
     private func eventually(_ ready: () -> Bool) async -> Bool {
         for _ in 0..<80 {
             if ready() { return true }

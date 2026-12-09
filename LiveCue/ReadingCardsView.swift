@@ -304,10 +304,9 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func held(_ gesture: ReadingHoldGesture) {
-        guard gesture.state == .began, let initial = heldTarget else { return }
-        let point = gesture.location(in: self)
-        guard let (view, offset) = target(at: point), view.card.id == initial.0, offset == initial.1 else { return }
-        seekFromLongPress(at: point)
+        guard gesture.state == .began, let initial = heldTarget,
+              let card = cardViews.first(where: { $0.card.id == initial.0 }) else { return }
+        commitSeek(card: card, offset: initial.1)
     }
 
     private func target(at point: CGPoint) -> (ReadingCardView, Int)? {
@@ -329,8 +328,14 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     private func seekAtPoint(_ point: CGPoint) -> Bool {
+        guard let (card, offset) = target(at: point) else { return false }
+        return commitSeek(card: card, offset: offset)
+    }
+
+    @discardableResult
+    private func commitSeek(card: ReadingCardView, offset: Int) -> Bool {
         guard !isDragging, panGestureRecognizer.state != .began, panGestureRecognizer.state != .changed,
-              let onSeek, let (card, offset) = target(at: point) else { return false }
+              let onSeek else { return false }
         let revision = followRevision
         guard onSeek(card.card.id, offset) else { return false }
         manualScrollGeneration &+= 1
@@ -355,7 +360,8 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
                reduceMotion: Bool, isParked: Bool = false, browseCards: [CueCard]? = nil) {
         // Pane follow revisions advance with wrapping arithmetic. A queued older snapshot can't undo a seek.
         if let last = self.followRevision, (followRevision &- last) < 0 { return }
-        let switchedScript = wholeScript?.first?.id != browseCards?.first?.id
+        // The parent recreates the pane on document edits. New lap IDs alone must not end browsing.
+        let switchedScript = wholeScript?.count != browseCards?.count
         wholeScript = browseCards
         configureHold(enabled: browseCards != nil)
         let deck = Array(cards.prefix(5))
@@ -481,6 +487,13 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         setContentOffset(CGPoint(x: 0, y: max(0, rowTops[index] + inside)), animated: false)
         layingOutRows = false
         layoutBrowseRows(script)
+        // The viewport may start in the gutter just above this card. Refining the preceding
+        // row's height must still leave the chosen card at the same screen coordinate.
+        let anchoredY = min(max(0, rowTops[index] + inside), max(0, contentSize.height - bounds.height))
+        if abs(contentOffset.y - anchoredY) > 0.5 {
+            setContentOffset(CGPoint(x: 0, y: anchoredY), animated: false)
+            setNeedsLayout()
+        }
     }
 
     private func updateBrowseExtent() {
