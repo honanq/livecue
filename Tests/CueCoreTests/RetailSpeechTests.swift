@@ -74,6 +74,18 @@ final class RetailSpeechTests: XCTestCase {
         XCTAssertEqual(reader.jumpSuggestion?.id, hint.id)
     }
 
+    func testSkippingAnEntireUnreadCardStillNeedsTapAfterPreviousCardCompleted() throws {
+        let reader = make([leather, sole, size]), id = UUID()
+        reader.ingest(leather, segmentID: id)
+        XCTAssertEqual(reader.progress, CueProgress(mainIndex: 1))
+        reader.ingest(leather + changed, segmentID: id)
+        let hint = try XCTUnwrap(reader.jumpSuggestion)
+        XCTAssertEqual(hint.paragraphIndex, 2)
+        XCTAssertEqual(reader.progress, CueProgress(mainIndex: 1))
+        XCTAssertTrue(reader.confirmJump(hint))
+        XCTAssertEqual(reader.progress.mainIndex, 2)
+    }
+
     func testShortUnmatchedInterjectionDoesNotMakeExistingButtonFlashAway() throws {
         let reader = make([leather, sole, size]), id = UUID()
         reader.ingest(changed, segmentID: id)

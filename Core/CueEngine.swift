@@ -11,6 +11,8 @@ public final class CueEngine {
 
     private let speechIndex: MainSpeechIndex?
     private var matchingSuspended = false
+    // Showing the next paragraph at offset zero is not evidence that it was spoken.
+    private var lastFinishedParagraph: Int?
     private var commandFloor = 0
     private var retractedCommandFloor = 0
 
@@ -425,12 +427,16 @@ public final class CueEngine {
                 return
             }
 
-            guard MainSpeechIndex.automaticWindow(around: progress.mainIndex).contains(paragraph) else {
+            let window = MainSpeechIndex.automaticWindow(around: progress.mainIndex)
+            let skipsUnread = lastFinishedParagraph == (current + main.count - 1) % main.count &&
+                offset == 0 && paragraph == current + 1
+            guard window.contains(paragraph), !skipsUnread else {
                 offerJump(to: paragraph, match: match)
                 return
             }
             pending = nil
             jumpSuggestion = nil
+            lastFinishedParagraph = nil
             progress.mainIndex = paragraph
             progress.mainOffset = match.offset
             mainEvidence = match.evidence
@@ -438,6 +444,7 @@ public final class CueEngine {
             notice = nil
             if match.completed {
                 let cycle = progress.cycle
+                lastFinishedParagraph = paragraph
                 advanceMain()
                 if progress.cycle != cycle || progress.cycle == Int.max {
                     consumed = snapshot.count
@@ -554,6 +561,7 @@ public final class CueEngine {
     private func fence() {
         if speechIndex != nil {
             jumpSuggestion = nil
+            lastFinishedParagraph = nil
             commandFloor = snapshot.count
             retractedCommandFloor = retracted.count
         }

@@ -169,6 +169,8 @@ private struct JumpConfirmationButton: UIViewRepresentable {
         style.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
         let button = UIButton(configuration: style)
         button.titleLabel?.numberOfLines = 1
+        button.isAccessibilityElement = true
+        button.accessibilityTraits = [.button]
         button.accessibilityIdentifier = "livecue.confirmJump"
         button.accessibilityLabel = "跳到这里，\(destination)"
         button.accessibilityValue = preview
