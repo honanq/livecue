@@ -109,7 +109,7 @@ final class SingleCardTests: XCTestCase {
         XCTAssertTrue(reader.confirmJump(again))
     }
 
-    func testReturningToSourceInvalidatesProposalThroughRollbackAndReplay() throws {
+    func testKeptProposalSurvivesReturningToSourceAndReplay() throws {
         let reader = make(), id = UUID()
         reader.ingest(far, segmentID: id)
         let old = try XCTUnwrap(reader.jumpSuggestion)
@@ -117,19 +117,19 @@ final class SingleCardTests: XCTestCase {
         reader.ingest(far, segmentID: id)
         reader.ingest(far + source, segmentID: id)
         XCTAssertEqual(reader.progress, CueProgress(mainOffset: source.count))
-        XCTAssertNil(reader.jumpSuggestion)
-        XCTAssertFalse(reader.confirmJump(old))
+        XCTAssertEqual(reader.jumpSuggestion?.id, old.id)
+        XCTAssertTrue(reader.confirmJump(old))
     }
 
-    func testOffScriptAndAmbiguousFreshSpeechInvalidatePendingJump() throws {
+    func testOffScriptAndAmbiguousFreshSpeechKeepPendingJump() throws {
         for contrary in ["天气怎么样门口还有客人吗", "重复段落中的相同句子"] {
             let reader = make(lines + ["重复段落中的相同句子", "重复段落中的相同句子"]), id = UUID()
             reader.ingest(far, segmentID: id)
             let old = try XCTUnwrap(reader.jumpSuggestion)
             reader.ingest(far + contrary, segmentID: id)
-            XCTAssertNil(reader.jumpSuggestion)
-            XCTAssertFalse(reader.confirmJump(old))
+            XCTAssertEqual(reader.jumpSuggestion?.id, old.id)
             XCTAssertEqual(reader.progress, CueProgress())
+            XCTAssertTrue(reader.confirmJump(old))
         }
     }
 
@@ -216,17 +216,17 @@ final class SingleCardTests: XCTestCase {
         XCTAssertNil(second.jumpSuggestion)
     }
 
-    func testRenewalRequiresFreshEvidenceAndInvalidatesThePreviousButton() throws {
+    func testRenewalKeepsTheSameDestinationAction() throws {
         let reader = make(), firstID = UUID(), secondID = UUID()
         reader.ingest(far, segmentID: firstID)
         let old = try XCTUnwrap(reader.jumpSuggestion)
         reader.ingest("怀表", segmentID: secondID)
         let next = try XCTUnwrap(reader.jumpSuggestion)
         XCTAssertEqual(next.offset, old.offset + 2)
-        XCTAssertNotEqual(next.id, old.id)
+        XCTAssertEqual(next.id, old.id)
         reader.ingest(far + source, segmentID: firstID)
-        XCTAssertFalse(reader.confirmJump(old))
-        XCTAssertTrue(reader.confirmJump(next))
+        XCTAssertTrue(reader.confirmJump(old))
+        XCTAssertFalse(reader.confirmJump(next))
     }
 
     func testCurrentOccurrenceWinsOnRepeatedWordsAndDistinctEarlierPhraseCanWinBack() {

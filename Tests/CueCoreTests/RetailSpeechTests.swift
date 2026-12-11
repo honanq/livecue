@@ -86,6 +86,17 @@ final class RetailSpeechTests: XCTestCase {
         XCTAssertEqual(reader.progress.mainIndex, 2)
     }
 
+    func testUniqueTwoCharacterSizeHintStaysAvailableUntilSelected() throws {
+        let reader = make([leather, sole, size]), id = UUID()
+        reader.ingest("尺码", segmentID: id)
+        let early = try XCTUnwrap(reader.jumpSuggestion)
+        XCTAssertEqual(early.paragraphIndex, 2)
+        reader.ingest("尺码今天门外来了好几位朋友大家稍等一下", segmentID: id)
+        XCTAssertEqual(reader.jumpSuggestion?.id, early.id)
+        XCTAssertEqual(reader.progress, CueProgress())
+        XCTAssertTrue(reader.confirmJump(early))
+    }
+
     func testShortUnmatchedInterjectionDoesNotMakeExistingButtonFlashAway() throws {
         let reader = make([leather, sole, size]), id = UUID()
         reader.ingest(changed, segmentID: id)
@@ -93,7 +104,8 @@ final class RetailSpeechTests: XCTestCase {
         reader.ingest(changed + "嗯这个啊", segmentID: id)
         XCTAssertEqual(reader.jumpSuggestion?.id, pending.id)
         reader.ingest(changed + "嗯这个啊先看帮面材质", segmentID: id)
+        XCTAssertEqual(reader.jumpSuggestion?.id, pending.id)
+        reader.dismissJump()
         XCTAssertNil(reader.jumpSuggestion)
-        XCTAssertFalse(reader.confirmJump(pending))
     }
 }

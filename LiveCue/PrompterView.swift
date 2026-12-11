@@ -65,20 +65,25 @@ struct PrompterView: View {
 
     private func jumpBanner(_ suggestion: JumpSuggestion) -> some View {
         let destination = "第 \(suggestion.paragraphIndex + 1) 段"
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: suggestion.preview)
+                .font(.subheadline).foregroundStyle(.white)
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(true)
+            HStack(spacing: 8) {
                 Label(destination, systemImage: "arrow.turn.down.right")
-                    .font(.headline)
-                Text(verbatim: suggestion.preview)
-                    .font(.subheadline).lineLimit(1)
+                    .font(.headline).foregroundStyle(.white).accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Button { model.dismissJump(suggestion) } label: {
+                    Text("收起").font(.subheadline).foregroundStyle(.white).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.plain).accessibilityLabel("收起跳段提示")
+                JumpConfirmationButton(destination: destination, preview: suggestion.preview) {
+                    if model.confirmJump(suggestion) { resumeMain() }
+                }
+                .fixedSize()
             }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityHidden(true)
-            JumpConfirmationButton(destination: destination, preview: suggestion.preview) {
-                if model.confirmJump(suggestion) { resumeMain() }
-            }
-            .fixedSize()
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(CueTheme.ink, in: RoundedRectangle(cornerRadius: 14))

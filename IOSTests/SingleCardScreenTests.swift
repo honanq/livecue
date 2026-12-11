@@ -133,7 +133,7 @@ final class SingleCardScreenTests: XCTestCase {
         }
     }
 
-    func testReturningToOriginalParagraphDismissesRenderedSuggestion() async throws {
+    func testManualDismissalClearsRenderedSuggestion() async throws {
         let (model, directory, doc) = try restoreDraft(start: 0, sizePassageAt: 2)
         defer { model.pauseAndSave(); try? FileManager.default.removeItem(at: directory) }
         let window = try ScreenTestSupport.makeWindow(model: model)
@@ -144,7 +144,9 @@ final class SingleCardScreenTests: XCTestCase {
         let obsolete = try await visibleJumpButton(to: 3, preview: sizePassage, in: window)
         let original = "灯塔旁的旧仓库"
         deliver(opening + original, id)
-        await ScreenTestSupport.wait("Original speech clears rendered prompt") { self.jumpButton(in: window) == nil }
+        XCTAssertTrue(self.jumpButton(in: window) === obsolete)
+        model.dismissJump(try XCTUnwrap(model.jumpSuggestion))
+        await ScreenTestSupport.wait("Manual dismissal clears rendered prompt") { self.jumpButton(in: window) == nil }
         obsolete.sendActions(for: .touchUpInside)
         XCTAssertEqual(model.progress, CueProgress(mainIndex: 0, mainOffset: original.count, cycle: 3))
         XCTAssertEqual(ScreenTestSupport.pane(in: window)?.cardViews.first?.textView.text, doc.paragraphs[0])

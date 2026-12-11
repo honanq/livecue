@@ -41,6 +41,20 @@ struct PassageClues {
         }
     }
 
+    /// A short word can offer a tap target without moving the reader. All occurrences must belong to one paragraph.
+    func shortHint(in speech: [Character], from floor: Int, automatic: ClosedRange<Int>) -> (paragraph: Int, offset: Int, speechEnd: Int)? {
+        let start = max(floor, speech.count - 9)
+        guard speech.count - start >= 2 else { return nil }
+        for end in stride(from: speech.count, through: start + 2, by: -1) {
+            let word = speech[(end - 2)..<end]
+            guard let positions = postings[word], positions.count <= Self.limit, let first = positions.first else { continue }
+            // A recent shared word is ambiguous. Do not fall back to an older unrelated topic.
+            guard !automatic.contains(first.paragraph), positions.allSatisfy({ $0.paragraph == first.paragraph }) else { return nil }
+            return (first.paragraph, first.start + 2, end)
+        }
+        return nil
+    }
+
     func locate(_ speech: [Character], from floor: Int, through limit: Int, paragraphs: [[Character]]) -> Hit? {
         let start = max(floor, limit - 24)
         guard limit - start >= 4 else { return nil }

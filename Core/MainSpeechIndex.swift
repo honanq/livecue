@@ -80,7 +80,12 @@ struct MainSpeechIndex {
         return latest
     }
 
-    // Keep a candidate through a short spoken aside, until a different passage or new context wins.
+    /// Lower confidence is sufficient for a preview, never for an automatic relocation.
+    func earlySuggestion(in speech: [Character], from floor: Int, current: Int) -> (paragraph: Int, offset: Int, speechEnd: Int)? {
+        clues.shortHint(in: speech, from: floor, automatic: Self.automaticWindow(around: current))
+    }
+
+    // Bound the amount of trailing speech examined by the fuzzy index.
     static let unmatchedTailLimit = 8
     static func automaticWindow(around current: Int) -> ClosedRange<Int> { (current - 1)...(current + 1) }
 

@@ -196,6 +196,12 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
+    func dismissJump(_ suggestion: JumpSuggestion) {
+        guard engine?.jumpSuggestion?.id == suggestion.id else { return }
+        engine?.dismissJump()
+        refresh()
+    }
+
     @discardableResult
     func confirmJump(_ suggestion: JumpSuggestion) -> Bool {
         guard !browsing, !lookingUpFAQ, engine?.confirmJump(suggestion) == true else { return false }
