@@ -113,7 +113,7 @@ struct ReadingSettings: View {
                 Section("开播小提示") {
                     Label("另一台设备直播，本机保持提词页在前台。", systemImage: "iphone.gen3.radiowaves.left.and.right")
                     Label("轻点“答疑”，搜索问题、关键词或回答，点开即可查看完整原文。", systemImage: "bubble.left")
-                    Label("上下滑动浏览整稿。长按文字一秒，或在浏览时双击文字，从那里继续跟读。", systemImage: "hand.tap")
+                    Label("滑动时，把要念的那一行移到读线上。松手后直接从这行继续，也可以长按或双击某个字微调起点。", systemImage: "hand.draw")
                     Label("说“从头再讲一遍”可回到开头，也能手动切换段落。", systemImage: "arrow.counterclockwise")
                     Label("识别有短暂延迟。嘈杂或相似话术容易误匹配，请保留手动下一段作为兜底。", systemImage: "waveform")
                 }.font(.subheadline)

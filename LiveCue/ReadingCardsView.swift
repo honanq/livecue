@@ -16,6 +16,8 @@ struct ReadingCardsView: UIViewRepresentable {
     var browseCards: [CueCard]? = nil
     var scrollIdentifier: String? = nil
     var onSeek: ((String, Int) -> Bool)? = nil
+    var followsDrag = false
+    var onDragEndWithoutSeek: (() -> Void)? = nil
     let onManualScroll: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -27,6 +29,8 @@ struct ReadingCardsView: UIViewRepresentable {
     func updateUIView(_ view: ReadingCardsScrollView, context: Context) {
         view.accessibilityIdentifier = scrollIdentifier
         view.onSeek = onSeek
+        view.followsDrag = followsDrag
+        view.onDragEndWithoutSeek = onDragEndWithoutSeek
         view.onManualScroll = onManualScroll
         view.apply(cards: cards, fontSize: fontSize, mainOffset: mainOffset,
                    activeOffset: activeOffset, activeAnswerID: activeAnswerID,
@@ -71,7 +75,13 @@ struct CueTextUTF16Map {
     /// First matching unit whose source grapheme hasn't ended yet. Ignored characters seek forward.
     func normalizedOffset(atUTF16 utf16: Int) -> Int? {
         guard (0..<sourceLength).contains(utf16), normalizedCount > 0 else { return nil }
-        return (readEnds.firstIndex(where: { $0 > utf16 }) ?? normalizedCount) - 1
+        // Find the first normalized unit whose source grapheme extends past this UTF-16 position.
+        var low = 1, high = readEnds.count
+        while low < high {
+            let middle = (low + high) / 2
+            if readEnds[middle] > utf16 { high = middle } else { low = middle + 1 }
+        }
+        return min(low - 1, normalizedCount - 1)
     }
 
     func readUTF16Offset(_ normalizedOffset: Int) -> Int {
@@ -125,8 +135,9 @@ final class ReadingCardView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func apply(fontSize: CGFloat, isCurrent: Bool, normalizedOffset: Int) {
-        if self.fontSize != fontSize || self.isCurrent != isCurrent {
+    func apply(fontSize: CGFloat, isCurrent: Bool, normalizedOffset: Int?) {
+        let resetStyle = self.fontSize != fontSize || self.isCurrent != isCurrent
+        if resetStyle {
             self.fontSize = fontSize
             self.isCurrent = isCurrent
             let paragraph = NSMutableParagraphStyle()
@@ -141,20 +152,34 @@ final class ReadingCardView: UIView {
             measuredWidth = -1
             readEnd = -1
         }
-        let end = sourceMap.readUTF16Offset(normalizedOffset)
-        if end != readEnd {
+        if resetStyle || readEnd < 0 {
             let storage = textView.textStorage
-            storage.beginEditing()
             storage.addAttribute(.foregroundColor, value: Self.ink.withAlphaComponent(isCurrent ? 1 : 0.78),
                                  range: NSRange(location: 0, length: storage.length))
-            if end > 0 {
-                storage.addAttribute(.foregroundColor, value: Self.ink.withAlphaComponent(0.48),
-                                     range: NSRange(location: 0, length: end))
-            }
-            storage.endEditing()
-            readEnd = end
+            readEnd = 0
+            assert(storage.string == card.text, "Styling must never rewrite the script")
         }
-        assert(textView.textStorage.string == card.text, "Styling must never rewrite the script")
+        if let normalizedOffset { setReadOffset(normalizedOffset) }
+    }
+
+    /// Moving the gray boundary changes color only, so the wrapped lines under the finger stay put.
+    func setReadOffset(_ offset: Int) {
+        let end = offset >= sourceMap.normalizedCount ? textView.textStorage.length : sourceMap.readUTF16Offset(offset)
+        guard readEnd >= 0, end != readEnd else { return }
+        let delta = NSRange(location: min(end, readEnd), length: abs(end - readEnd))
+        let alpha: CGFloat = end > readEnd ? 0.48 : (isCurrent ? 1 : 0.78)
+        textView.textStorage.addAttribute(.foregroundColor, value: Self.ink.withAlphaComponent(alpha), range: delta)
+        readEnd = end
+    }
+
+    func lineStart(atY y: CGFloat) -> Int? {
+        guard let character = character(atY: y) else { return nil }
+        let manager = textView.layoutManager
+        let glyph = manager.glyphIndexForCharacter(at: character)
+        var range = NSRange()
+        _ = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &range)
+        let utf16 = manager.characterIndexForGlyph(at: range.location)
+        return sourceMap.normalizedOffset(atUTF16: utf16)
     }
 
     func height(for width: CGFloat) -> CGFloat {
@@ -237,6 +262,11 @@ private final class ReadingHoldGesture: UILongPressGestureRecognizer {
 final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     var onSeek: ((String, Int) -> Bool)?
     var onManualScroll: (() -> Void)?
+    var followsDrag = false
+    var onDragEndWithoutSeek: (() -> Void)?
+    private var selectingByDrag = false
+    private var releasedCardID: String?
+    private let dragGuide = UIView()
     private var manualScrollGeneration = 0
     private var pendingSeek: (card: ReadingCardView, offset: Int)?
     private(set) var cardViews: [ReadingCardView] = []
@@ -272,6 +302,11 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         alwaysBounceVertical = true
         showsHorizontalScrollIndicator = false
         isDirectionalLockEnabled = true
+        dragGuide.backgroundColor = UIColor(CueTheme.accent).withAlphaComponent(0.6)
+        dragGuide.isHidden = true
+        dragGuide.isUserInteractionEnabled = false
+        dragGuide.isAccessibilityElement = false
+        addSubview(dragGuide)
         let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
         tap.numberOfTapsRequired = 2
         tap.numberOfTouchesRequired = 1
@@ -323,7 +358,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
 
     @discardableResult
     func seekFromTap(at point: CGPoint) -> Bool {
-        guard isFollowPaused || !followEnabled else { return false }
+        guard (followsDrag || isFollowPaused || !followEnabled) else { return false }
         return seekAtPoint(point)
     }
 
@@ -333,11 +368,14 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     @discardableResult
-    private func commitSeek(card: ReadingCardView, offset: Int) -> Bool {
-        guard !isDragging, panGestureRecognizer.state != .began, panGestureRecognizer.state != .changed,
-              let onSeek else { return false }
+    private func commitSeek(card: ReadingCardView, offset: Int, released: Bool = false) -> Bool {
+        if !released && (isDragging || panGestureRecognizer.state == .began || panGestureRecognizer.state == .changed) { return false }
+        guard let onSeek else { return false }
         let revision = followRevision
         guard onSeek(card.card.id, offset) else { return false }
+        if released { releasedCardID = card.card.id }
+        selectingByDrag = false
+        dragGuide.isHidden = true
         manualScrollGeneration &+= 1
         manualAnchor = nil
         stopNativeScroll()
@@ -461,9 +499,10 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         layoutWidth = width
         layoutFont = lastFontSize
         let perLine = max(1, Int((width - 48) / max(1, lastFontSize)))
-        rowTops = [4]
+        // Leave enough leading travel to bring the very first line to the drag guide.
+        var top: CGFloat = followsDrag ? max(4, bounds.height / 3 - 24) : 4
+        rowTops = [top]
         rowTops.reserveCapacity(script.count + 1)
-        var top: CGFloat = 4
         for card in script {
             let lines = max(1, (card.text.utf16.count + perLine - 1) / perLine)
             top += 62 + CGFloat(lines) * lastFontSize * 1.45
@@ -529,7 +568,8 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
             let view = previous.first(where: { $0.card.id == item.id }) ?? ReadingCardView(card: item)
             if view.superview == nil { addSubview(view) }
             let current = item.id == cards.first?.id
-            view.apply(fontSize: lastFontSize, isCurrent: current, normalizedOffset: current ? readingOffset : 0)
+            view.apply(fontSize: lastFontSize, isCurrent: current,
+                       normalizedOffset: selectingByDrag ? nil : (current ? readingOffset : 0))
             let height = view.height(for: width)
             let oldHeight = rowTops[i + 1] - rowTops[i]
             rowTops[i] += delta
@@ -543,7 +583,34 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         cardViews = visible
         updateBrowseExtent()
         if abs(beforeAnchor) > 0.001 { setContentOffset(CGPoint(x: 0, y: offset + beforeAnchor), animated: false) }
+        if selectingByDrag { updateDragPreview() }
         if row(at: bounds.maxY) > upper { setNeedsLayout() }
+    }
+
+    /// Distances use the actual laid-out text, excluding inter-card padding. At a gap, choose the closer line.
+    private func dragPosition() -> (card: ReadingCardView, offset: Int)? {
+        let guide = bounds.minY + bounds.height / 3
+        var nearest: ReadingCardView?
+        var best = CGFloat.greatestFiniteMagnitude
+        for card in cardViews where card.sourceMap.normalizedCount > 0 {
+            let text = card.textView.convert(card.textView.bounds, to: self)
+            let distance = max(0, max(text.minY - guide, guide - text.maxY))
+            if distance < best { nearest = card; best = distance }
+        }
+        guard let card = nearest, let offset = card.lineStart(atY: guide - card.frame.minY) else { return nil }
+        return (card, offset)
+    }
+
+    private func updateDragPreview() {
+        let y = bounds.minY + bounds.height / 3
+        dragGuide.frame = CGRect(x: 16, y: y, width: max(0, bounds.width - 32), height: 1)
+        dragGuide.isHidden = false
+        bringSubviewToFront(dragGuide)
+        guard let position = dragPosition() else { return }
+        for view in cardViews {
+            let end = view === position.card ? position.offset : (view.frame.minY < position.card.frame.minY ? view.sourceMap.normalizedCount : 0)
+            view.setReadOffset(end)
+        }
     }
 
     override func layoutSubviews() {
@@ -559,7 +626,9 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
             lastSize = bounds.size
         }
         let width = max(1, bounds.width - 36)
-        var y: CGFloat = 4
+        // Keep even the first line of a newly selected paragraph at the guide when the deck is rebuilt.
+        let keepGuide = releasedCardID != nil && cards.first?.id == releasedCardID
+        var y: CGFloat = keepGuide ? max(4, bounds.height / 3 - 24) : 4
         for view in cardViews {
             let height = view.height(for: width)
             view.frame = CGRect(x: 18, y: y, width: width, height: height)
@@ -637,6 +706,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         guard !isFollowPaused else { return }
         isFollowPaused = true
         if wholeScript != nil {
+            selectingByDrag = followsDrag
             // Fence speech at drag recognition, before measuring the full draft or accepting another transcript.
             onManualScroll?()
             beginFullBrowse()
@@ -652,8 +722,30 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         }
     }
 
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if selectingByDrag && !layingOutRows { setNeedsLayout() }
+    }
+
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        if selectingByDrag { targetContentOffset.pointee = contentOffset }
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { setNeedsLayout() }
+        guard selectingByDrag else {
+            if !decelerate { setNeedsLayout() }
+            return
+        }
+        if decelerate { stopNativeScroll() }
+        setNeedsLayout()
+        layoutIfNeeded()
+        let position = dragPosition()
+        selectingByDrag = false
+        dragGuide.isHidden = true
+        if let position, commitSeek(card: position.card, offset: position.offset, released: true) { return }
+        // Empty or replaced content has no valid cursor; always release the speech fence.
+        isFollowPaused = false
+        onDragEndWithoutSeek?()
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {

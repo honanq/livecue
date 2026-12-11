@@ -5,9 +5,9 @@ import CueCore
 
 @MainActor
 final class DoubleTapFollowScreenTests: XCTestCase {
-    func testMainTapAfterBrowsingContinuesAtSelectedCharacterInSameParagraph() async throws {
+    func testReleaseResumesAtPreviewedLineAndKeepsFollowingTheSpeech() async throws {
         let opening = "走进展厅先看墙上的地图。"
-        let before = opening + String(repeating: "沿着𠮷野河走过石桥，抬头就看见山顶。", count: 10) + "\n仔细"
+        let before = opening + String(repeating: "沿着𠮷野河走过石桥，抬头就看见山顶。", count: 10) + "\n"
         let spoken = "观察铜镜背面的白鹤花纹，再沿外圈寻找工匠刻下的名字。"
         let main = before + spoken + "离开展柜前记得检查下方的年代表。"
         let offset = CueText.normalized(before).count
@@ -22,17 +22,23 @@ final class DoubleTapFollowScreenTests: XCTestCase {
             XCTAssertEqual(model.progress.mainOffset, initial)
             await assertFollowing(pane, card: card.card, at: initial)
 
-            let point = try browse(pane, toUTF16: before.utf16.count)
-            let browsedY = pane.contentOffset.y
-            // Let the queued manual-scroll notification reach SwiftUI before seeking.
+            try browse(pane, toUTF16: before.utf16.count)
             await drainDragNotification()
             XCTAssertTrue(pane.isFollowPaused)
             XCTAssertEqual(model.progress.mainOffset, initial)
-            XCTAssertTrue(pane.seekFromTap(at: point))
+            let storage = card.textView.textStorage
+            let gray = try XCTUnwrap(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            let next = try XCTUnwrap(storage.attribute(.foregroundColor, at: before.utf16.count, effectiveRange: nil) as? UIColor)
+            XCTAssertLessThan(gray.cgColor.alpha, next.cgColor.alpha)
+            let releaseY = pane.contentOffset.y
+            var predicted = CGPoint(x: 0, y: releaseY + 350)
+            pane.scrollViewWillEndDragging(pane, withVelocity: CGPoint(x: 0, y: 3), targetContentOffset: &predicted)
+            XCTAssertEqual(predicted.y, releaseY, accuracy: 1)
+            pane.scrollViewDidEndDragging(pane, willDecelerate: true)
+            XCTAssertFalse(pane.isFollowPaused)
             XCTAssertEqual(model.progress, CueProgress(mainIndex: 0, mainOffset: offset))
             await assertFollowing(pane, card: card.card, at: offset)
             let selectedY = pane.contentOffset.y
-            XCTAssertGreaterThan(selectedY, browsedY)
 
             deliver(opening + spoken, segment)
             let continued = offset + CueText.normalized(spoken).count
@@ -80,7 +86,7 @@ final class DoubleTapFollowScreenTests: XCTestCase {
     }
 
     // Host test: check the installed recognizer and invoke its shared action entry, not synthetic touches.
-    private func browse(_ pane: ReadingCardsScrollView, toUTF16 index: Int) throws -> CGPoint {
+    private func browse(_ pane: ReadingCardsScrollView, toUTF16 index: Int) throws {
         XCTAssertTrue((pane.gestureRecognizers ?? []).contains {
             guard let tap = $0 as? UITapGestureRecognizer else { return false }
             return tap.isEnabled && tap.numberOfTapsRequired == 2 && tap.numberOfTouchesRequired == 1
@@ -93,14 +99,11 @@ final class DoubleTapFollowScreenTests: XCTestCase {
         XCTAssertFalse(rect.isEmpty)
         let center = CGPoint(x: rect.midX + text.textContainerInset.left, y: rect.midY + text.textContainerInset.top)
         pane.scrollViewWillBeginDragging(pane)
-        let y = text.convert(center, to: pane).y - pane.bounds.height * 0.75
+        let y = text.convert(center, to: pane).y - pane.bounds.height / 3
         pane.setContentOffset(CGPoint(x: 0, y: min(max(0, y), max(0, pane.contentSize.height - pane.bounds.height))), animated: false)
-        pane.scrollViewDidEndDragging(pane, willDecelerate: false)
+        pane.setNeedsLayout(); pane.layoutIfNeeded()
         XCTAssertTrue(pane.isFollowPaused)
         XCTAssertGreaterThan(pane.contentOffset.y, 0)
-        let point = text.convert(center, to: pane)
-        XCTAssertTrue(pane.bounds.contains(point), "Tap must land on a visible glyph after the drag")
-        return point
     }
 
     private func assertFollowing(_ pane: ReadingCardsScrollView, card: CueCard, at offset: Int,

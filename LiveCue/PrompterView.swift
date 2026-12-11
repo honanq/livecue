@@ -105,11 +105,9 @@ struct PrompterView: View {
             .accessibilityValue(Text(verbatim: model.currentDocument?.title ?? ""))
             Spacer(minLength: 0)
             if browsedScript != nil {
-                Button(action: resumeMain) {
-                    Label("恢复跟读", systemImage: "text.line.first.and.arrowtriangle.forward")
-                        .font(.subheadline.weight(.semibold)).lineLimit(1).frame(minHeight: 44)
-                }
-                .accessibilityHint("结束手动浏览，回到当前阅读位置")
+                Text("松手从读线继续")
+                    .font(.caption.weight(.medium)).foregroundStyle(CueTheme.accent)
+                    .frame(minHeight: 44)
             } else {
                 FollowStatusView(speech: model.speech, lastMatchAt: model.lastMatchAt,
                                  isFollowing: true, expanded: $showTranscript)
@@ -144,7 +142,7 @@ struct PrompterView: View {
                                  guard model.seek(cardID: currentID, offset: offset) else { return false }
                                  resumeMain()
                                  return true
-                             }) {
+                             }, followsDrag: true, onDragEndWithoutSeek: { resumeMain() }) {
                 guard revision == model.scriptRevision, browsedScript == nil else { return }
                 browsedScript = script
                 model.setBrowsing(true)

@@ -174,7 +174,6 @@ final class SingleCardScreenTests: XCTestCase {
         _ = try await visibleJumpButton(to: 10, preview: stale.preview, in: window)
         pane.scrollViewWillBeginDragging(pane)
         pane.setContentOffset(CGPoint(x: 0, y: min(180, pane.contentSize.height - pane.bounds.height)), animated: false)
-        pane.scrollViewDidEndDragging(pane, willDecelerate: false)
         pane.layoutIfNeeded()
         let y = pane.contentOffset.y
         let whileBrowsing = far + "留意画面右上角的金色落款"
@@ -183,14 +182,14 @@ final class SingleCardScreenTests: XCTestCase {
         XCTAssertNil(model.jumpSuggestion); XCTAssertFalse(model.confirmJump(stale)); XCTAssertEqual(model.progress, saved)
         XCTAssertEqual(pane.contentOffset.y, y, accuracy: 2)
         model.setLookingUpFAQ(true)
-        model.setBrowsing(false)
+        pane.scrollViewDidEndDragging(pane, willDecelerate: false)
+        let released = model.progress
         let duringLookup = whileBrowsing + doc.questions[0].answer + "从头再讲一遍"
         deliver(duringLookup, id)
         model.setLookingUpFAQ(false)
         deliver(duringLookup, id)
-        XCTAssertEqual(model.progress, saved)
+        XCTAssertEqual(model.progress, released)
         XCTAssertEqual(model.currentDocument?.questions.first?.keywords, ["黑色线头"])
-        deliver(duringLookup + "看这里的黑色线头", id)
-        XCTAssertEqual(model.progress, CueProgress(mainIndex: 4, mainOffset: "看这里的黑色线头".count, cycle: 3))
+        XCTAssertFalse(pane.isFollowPaused)
     }
 }

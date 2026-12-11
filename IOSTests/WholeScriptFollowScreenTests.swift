@@ -67,10 +67,17 @@ final class WholeScriptFollowScreenTests: XCTestCase {
         let glyph = manager.glyphIndexForCharacter(at: before.utf16.count)
         let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: view.textView.textContainer)
         let point = view.textView.convert(CGPoint(x: rect.midX, y: rect.midY), to: pane)
-        pane.setContentOffset(CGPoint(x: 0, y: min(max(0, point.y - pane.bounds.height / 2), max(0, pane.contentSize.height - pane.bounds.height))), animated: false)
+        pane.setContentOffset(CGPoint(x: 0, y: min(max(0, point.y - pane.bounds.height / 3), max(0, pane.contentSize.height - pane.bounds.height))), animated: false)
         pane.scrollViewDidEndDragging(pane, willDecelerate: false)
-        XCTAssertTrue(pane.bounds.contains(point))
-        XCTAssertTrue(pane.seekFromLongPress(at: point))
+        let promoted = await eventually { !pane.isFollowPaused && pane.cardViews.first?.card.text == last }
+        XCTAssertTrue(promoted)
+        let liveText = try XCTUnwrap(pane.cardViews.first?.textView)
+        let liveManager = liveText.layoutManager
+        let liveGlyph = liveManager.glyphIndexForCharacter(at: before.utf16.count)
+        let liveRect = liveManager.boundingRect(forGlyphRange: NSRange(location: liveGlyph, length: 1), in: liveText.textContainer)
+        let livePoint = liveText.convert(CGPoint(x: liveRect.midX, y: liveRect.midY), to: pane)
+        XCTAssertTrue(pane.bounds.contains(livePoint))
+        XCTAssertTrue(pane.seekFromLongPress(at: livePoint))
         let start = CueText.normalized(before).count
         XCTAssertEqual(model.progress, CueProgress(mainIndex: 16, mainOffset: start))
         XCTAssertFalse(model.speech.isListening)
