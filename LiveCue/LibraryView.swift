@@ -120,11 +120,11 @@ struct DocumentEditor: View {
                             Text("观众问题").font(.caption).foregroundStyle(.secondary)
                             TextField("观众可能问什么？", text: $entry.question, axis: .vertical)
                                 .font(.headline).accessibilityLabel("观众问题")
-                            Text("匹配关键词").font(.caption).foregroundStyle(.secondary)
+                            Text("搜索关键词").font(.caption).foregroundStyle(.secondary)
                             TextField("多个关键词用逗号分隔", text: Binding(get: { entry.keywords.joined(separator: ", ") }, set: {
                                 entry.keywords = FAQEntry.keywordFields($0)
                             }))
-                            .font(.subheadline).accessibilityLabel("匹配关键词")
+                            .font(.subheadline).accessibilityLabel("搜索关键词")
                             Text("回答原文").font(.caption).foregroundStyle(.secondary)
                             TextField("可以直接念的回答原文", text: $entry.answer, axis: .vertical)
                                 .lineLimit(3...12).autocorrectionDisabled().accessibilityLabel("回答原文")
@@ -139,7 +139,7 @@ struct DocumentEditor: View {
                 } header: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("答疑库")
-                        Text("给每条答疑填写独有的关键词，例如“洗杯子”。收听时说出这个词，匹配后卡片二会显示这条回答原文。")
+                        Text("可给答疑添加关键词，例如“洗杯子”。开播时轻点“答疑”，搜索后查看回答原文。")
                             .textCase(nil)
                     }
                 }

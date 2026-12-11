@@ -4,7 +4,6 @@ import CueCore
 struct ListeningDock: View {
     @ObservedObject var speech: SpeechListener
     let canNavigate: Bool
-    let hasSecondary: Bool
     let previous: () -> Void
     let next: () -> Void
     let questions: () -> Void
@@ -23,7 +22,10 @@ struct ListeningDock: View {
                 }.foregroundStyle(.secondary).padding(.horizontal, 18)
             }
             HStack(spacing: 2) {
-                action("答疑", symbol: "bubble.left.and.bubble.right", perform: questions)
+                Button(action: questions) {
+                    Label("答疑", systemImage: "bubble.left.and.bubble.right")
+                        .font(.subheadline.weight(.medium)).lineLimit(1).frame(minWidth: 44, minHeight: 44)
+                }
                 Spacer(minLength: 0)
                 action("上一段", symbol: "backward.end.fill", perform: previous)
                 Button(action: toggle) {
@@ -43,13 +45,8 @@ struct ListeningDock: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(speech.isStarting ? "取消启动收听" : (speech.isListening ? "暂停收听" : "开始收听"))
-                if hasSecondary {
-                    Button(action: next) {
-                        Text("回主线").font(.caption.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
-                    }
-                } else {
-                    action("下一段", symbol: "forward.end.fill", perform: next)
-                }
+                .accessibilityValue(speech.isListening ? Text("输入音量 \(Int(speech.level * 100))%") : Text(""))
+                action("下一段", symbol: "forward.end.fill", perform: next)
                 Spacer(minLength: 0)
                 action("从头开始", symbol: "arrow.counterclockwise", perform: restart)
             }
@@ -115,7 +112,8 @@ struct ReadingSettings: View {
                 }
                 Section("开播小提示") {
                     Label("另一台设备直播，本机保持提词页在前台。", systemImage: "iphone.gen3.radiowaves.left.and.right")
-                    Label("直接念出问题，例如“观众问，怎么导入话术”。", systemImage: "bubble.left")
+                    Label("轻点“答疑”，搜索问题、关键词或回答，点开即可查看完整原文。", systemImage: "bubble.left")
+                    Label("上下滑动浏览整稿。长按文字一秒，或在浏览时双击文字，从那里继续跟读。", systemImage: "hand.tap")
                     Label("说“从头再讲一遍”可回到开头，也能手动切换段落。", systemImage: "arrow.counterclockwise")
                     Label("识别有短暂延迟。嘈杂或相似话术容易误匹配，请保留手动下一段作为兜底。", systemImage: "waveform")
                 }.font(.subheadline)
@@ -133,34 +131,61 @@ struct ReadingSettings: View {
 }
 
 struct QuestionPanel: View {
-    @ObservedObject var model: AppModel
+    let entries: [FAQEntry]
+    let fontSize: Double
     @Environment(\.dismiss) private var dismiss
-    @State private var question = ""
+    @State private var query = ""
+
+    private var results: [FAQEntry] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return entries }
+        return entries.filter { entry in
+            entry.question.localizedStandardContains(term) || entry.answer.localizedStandardContains(term) ||
+                entry.searchKeywords.contains { $0.localizedStandardContains(term) }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    TextField("输入观众的问题", text: $question, axis: .vertical)
-                    Button("匹配话术库") { model.ask(question); dismiss() }
-                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } footer: { Text("答案只取自你录入的原文；没有匹配内容时不会编造。") }
-                Section("已准备的答疑") {
-                    ForEach(model.currentDocument?.questions ?? []) { entry in
-                        Button { model.answer(entry.id); dismiss() } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(verbatim: entry.question).foregroundStyle(CueTheme.ink)
-                                Text(verbatim: entry.answer).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                            }.padding(.vertical, 4)
+                let matches = results
+                ForEach(matches) { entry in
+                    NavigationLink {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                Text(verbatim: entry.question).font(.headline).accessibilityAddTraits(.isHeader)
+                                Text(verbatim: entry.answer).font(.system(size: fontSize))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding()
+                            .textSelection(.enabled)
                         }
-                    }
-                    if model.currentDocument?.questions.isEmpty != false {
-                        Text("暂无答疑。可以在话术库中编辑添加。").foregroundStyle(.secondary)
+                        .navigationTitle("回答原文").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { closeButton }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: entry.question).font(.headline)
+                            if !entry.searchKeywords.isEmpty {
+                                Text(verbatim: entry.searchKeywords.joined(separator: "、"))
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Text(verbatim: entry.answer).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        .padding(.vertical, 4)
                     }
                 }
+                if entries.isEmpty {
+                    Text("暂无答疑，可在话术库中编辑添加。").foregroundStyle(.secondary)
+                } else if matches.isEmpty {
+                    Text("没有找到相关答疑").foregroundStyle(.secondary)
+                }
             }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索问题、关键词或回答")
             .navigationTitle("观众答疑").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { closeButton }
         }
+    }
+
+    private var closeButton: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } }
     }
 }

@@ -43,14 +43,14 @@ final class WholeScriptFollowScreenTests: XCTestCase {
         let appeared = await eventually { lookup(window, "livecue.mainCards")?.cardViews.first?.card.text == paragraphs[0] }
         XCTAssertTrue(appeared)
         let pane = try XCTUnwrap(lookup(window, "livecue.mainCards"))
-        let secondary = try XCTUnwrap(lookup(window, "livecue.secondaryCards"))
+        XCTAssertNil(lookup(window, "livecue.secondaryCards"))
         func hasHold(_ v: UIView) -> Bool {
             (v.gestureRecognizers ?? []).contains { r in
                 guard let hold = r as? UILongPressGestureRecognizer else { return false }
                 return hold.isEnabled && hold.numberOfTouchesRequired == 1 && abs(hold.minimumPressDuration - 1) < 0.001
             }
         }
-        XCTAssertTrue(hasHold(pane)); XCTAssertFalse(hasHold(secondary))
+        XCTAssertTrue(hasHold(pane))
         let saved = model.progress
         pane.scrollViewWillBeginDragging(pane)
         let reachedEnd = await eventually {

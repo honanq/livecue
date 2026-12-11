@@ -10,11 +10,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var cards: [CueCard] = []
     @Published private(set) var browseCards: [CueCard] = []
     private(set) var scriptRevision = 0
-    @Published private(set) var notice: String?
+    @Published private(set) var jumpSuggestion: JumpSuggestion?
     @Published private(set) var progress = CueProgress()
-    @Published private(set) var isReadingSecondary = false
-    @Published private(set) var secondaryCard: CueCard?
-    @Published private(set) var secondaryOffset = 0
+    private var browsing = false
+    private var lookingUpFAQ = false
     @Published private(set) var lastMatchAt: Date?
     @Published var errorMessage: String?
     @Published var fontSize: Double = 30 {
@@ -84,8 +83,7 @@ final class AppModel: ObservableObject {
         speech.onTranscript = { [weak self] text, segment in
             guard let self, let engine = self.engine else { return }
             engine.ingest(text, segmentID: segment)
-            if self.progress != engine.progress || self.isReadingSecondary != (engine.secondaryCard != nil)
-                || self.secondaryOffset != engine.displayedSecondaryOffset || self.secondaryCard != engine.displayedSecondaryCard {
+            if self.progress != engine.progress {
                 self.lastMatchAt = Date()
             }
             self.refresh()
@@ -102,6 +100,8 @@ final class AppModel: ObservableObject {
                     UIApplication.shared.isIdleTimerDisabled = previous
                     self.previousIdleSetting = nil
                 }
+                self.engine?.dismissJump()
+                self.refresh()
                 self.saveNow()
             }
         }
@@ -114,20 +114,15 @@ final class AppModel: ObservableObject {
             return
         }
         let separators = CharacterSet(charactersIn: "，。！？；,!?;\n")
-        let scriptPhrases = (engine?.cards(count: 5) ?? []).flatMap {
+        let scriptPhrases = (engine?.mainCards(count: 5) ?? []).flatMap {
             $0.text.components(separatedBy: separators)
         }.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80)) }
             .filter { $0.count >= 2 }
-        // Put one short trigger from each FAQ in the device recognizer's limited hint list first.
-        let shortTriggers = document.questions.compactMap { $0.searchKeywords.min { $0.count < $1.count } }
-        let questions = shortTriggers + document.questions.flatMap { $0.searchKeywords + [$0.question] }
         var hints: [String] = ["从头再讲一遍"]
         var seen = Set(hints)
-        // Give both the script and audience vocabulary room in the recognizer's limited list.
-        for index in 0..<max(scriptPhrases.count, questions.count) {
-            if index < questions.count, seen.insert(questions[index]).inserted { hints.append(questions[index]) }
-            if index < scriptPhrases.count, seen.insert(scriptPhrases[index]).inserted { hints.append(scriptPhrases[index]) }
-            if hints.count >= 80 { break }
+        for phrase in scriptPhrases where seen.insert(phrase).inserted {
+            hints.append(phrase)
+            if hints.count == 80 { break }
         }
         lastMatchAt = nil
         await speech.start(allowServerRecognition: allowServerRecognition,
@@ -172,20 +167,45 @@ final class AppModel: ObservableObject {
         if let index = browseCards.firstIndex(where: { $0.id == cardID }) {
             guard engine.seekMainParagraph(at: index, cardID: cardID, offset: offset) else { return false }
         } else {
-            guard (cards.contains { $0.id == cardID } || secondaryCard?.id == cardID),
+            guard cards.contains(where: { $0.id == cardID }),
                   engine.seek(cardID: cardID, offset: offset) else { return false }
         }
+        endBrowsingAfterNavigation()
+        return true
+    }
+
+    private func endBrowsingAfterNavigation() {
+        browsing = false
+        updateMatchingSuspension()
+    }
+
+    func setBrowsing(_ value: Bool) {
+        guard value != browsing else { return }
+        browsing = value
+        updateMatchingSuspension()
+    }
+
+    func setLookingUpFAQ(_ value: Bool) {
+        guard value != lookingUpFAQ else { return }
+        lookingUpFAQ = value
+        updateMatchingSuspension()
+    }
+
+    private func updateMatchingSuspension() {
+        engine?.setMatchingSuspended(browsing || lookingUpFAQ)
+        refresh()
+    }
+
+    @discardableResult
+    func confirmJump(_ suggestion: JumpSuggestion) -> Bool {
+        guard !browsing, !lookingUpFAQ, engine?.confirmJump(suggestion) == true else { return false }
         refresh()
         return true
     }
 
-    func next() { engine?.next(); refresh() }
-    func previous() { engine?.previous(); refresh() }
-    func restart() { engine?.restart(); refresh() }
-    func answer(_ id: UUID) { engine?.answer(id); refresh() }
-    func ask(_ text: String) { engine?.ask(text); refresh() }
-    func returnToMain() { engine?.returnToMain(); refresh() }
-    func clearNotice() { engine?.clearNotice(); refresh() }
+    func next() { engine?.next(); endBrowsingAfterNavigation() }
+    func previous() { engine?.previous(); endBrowsingAfterNavigation() }
+    func restart() { engine?.restart(); endBrowsingAfterNavigation() }
 
     func pauseAndSave() {
         speech.stop()
@@ -194,8 +214,10 @@ final class AppModel: ObservableObject {
 
     private func rebuildEngine() {
         scriptRevision &+= 1
+        browsing = false
         if let document = currentDocument {
-            engine = CueEngine(document: document, progress: savedProgress[document.id.uuidString] ?? CueProgress())
+            engine = CueEngine(document: document, progress: savedProgress[document.id.uuidString] ?? CueProgress(), singleCard: true)
+            engine?.setMatchingSuspended(lookingUpFAQ)
         } else {
             engine = nil
         }
@@ -209,13 +231,8 @@ final class AppModel: ObservableObject {
         }
         let updated = engine?.mainCards(count: batchSize) ?? []
         if cards != updated { cards = updated }
-        let readingSecondary = engine?.secondaryCard != nil
-        if isReadingSecondary != readingSecondary { isReadingSecondary = readingSecondary }
-        let displayed = engine?.displayedSecondaryCard
-        if secondaryCard != displayed { secondaryCard = displayed }
-        let offset = engine?.displayedSecondaryOffset ?? 0
-        if secondaryOffset != offset { secondaryOffset = offset }
-        if notice != engine?.notice { notice = engine?.notice }
+        let suggestion = engine?.jumpSuggestion
+        if jumpSuggestion != suggestion { jumpSuggestion = suggestion }
         let newProgress = engine?.progress ?? CueProgress()
         if progress != newProgress { progress = newProgress }
         if let id = selectedID, savedProgress[id.uuidString] != newProgress {

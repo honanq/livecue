@@ -366,6 +366,7 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         configureHold(enabled: browseCards != nil)
         let deck = Array(cards.prefix(5))
         let incomingOffset = deck.first?.isAnswer == true ? activeOffset : mainOffset
+        let size = CGFloat(fontSize.isFinite ? max(12, min(96, fontSize)) : 32)
         if let seek = pendingSeek, self.followRevision == followRevision, !switchedScript,
            !followEnabled || deck.first != seek.card.card || incomingOffset != seek.offset {
             return
@@ -374,15 +375,17 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
             let resuming = pendingSeek != nil || self.followRevision != followRevision ||
                 (!self.followEnabled && followEnabled) || (self.isParked && !isParked)
             if !resuming && !switchedScript {
-                self.cards = deck
                 self.followEnabled = followEnabled
                 self.isParked = isParked
                 self.reduceMotion = reduceMotion
-                readingOffset = mainOffset
-                lastFontSize = CGFloat(fontSize.isFinite ? max(12, min(96, fontSize)) : 32)
-                setNeedsLayout()
+                // Keep the paragraph weights, line breaks and viewport from the start of the drag.
+                if size != lastFontSize {
+                    lastFontSize = size
+                    setNeedsLayout()
+                }
                 return
             }
+            if isDecelerating { stopNativeScroll() }
             browsingAll = false
             rowTops.removeAll()
             self.cards = [] // Restore the live deck even when its first card did not change.
@@ -397,7 +400,6 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         let resumed = !self.followEnabled && followEnabled
         let parking = !self.isParked && isParked
         let activating = self.isParked && !isParked
-        let size = CGFloat(fontSize.isFinite ? max(12, min(96, fontSize)) : 32)
         if lastFontSize != size { rememberManualLine() }
         if activating || resumed || revisionChanged {
             isFollowPaused = false
@@ -632,9 +634,14 @@ final class ReadingCardsScrollView: UIScrollView, UIScrollViewDelegate {
         manualAnchor = nil
         pendingSeek = nil
         setContentOffset(contentOffset, animated: false)
-        beginFullBrowse()
         guard !isFollowPaused else { return }
         isFollowPaused = true
+        if wholeScript != nil {
+            // Fence speech at drag recognition, before measuring the full draft or accepting another transcript.
+            onManualScroll?()
+            beginFullBrowse()
+            return
+        }
         manualScrollGeneration &+= 1
         let generation = manualScrollGeneration
         let callback = onManualScroll

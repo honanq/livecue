@@ -7,6 +7,12 @@ public final class CueEngine {
     public private(set) var displayedSecondaryOffset = 0
     public var secondaryOffset: Int { secondarySource == nil ? 0 : displayedSecondaryOffset }
     public private(set) var notice: String?
+    public private(set) var jumpSuggestion: JumpSuggestion?
+
+    private let speechIndex: MainSpeechIndex?
+    private var matchingSuspended = false
+    private var commandFloor = 0
+    private var retractedCommandFloor = 0
 
     public var activeAnswerID: UUID? {
         if case let .faq(id)? = secondarySource { return id }
@@ -33,7 +39,7 @@ public final class CueEngine {
     private let paragraphs: [String]
     private let main: [[Character]]
     private let questions: [UUID: FAQEntry]
-    private let sideIndex: SideCueIndex
+    private let sideIndex: SideCueIndex?
     private var displayedSource: SideSource?
     private var readingSecondary = false
     private var secondarySource: SideSource? { readingSecondary ? displayedSource : nil }
@@ -63,17 +69,19 @@ public final class CueEngine {
     private var retracted: ArraySlice<Character> = []
     private var canReacquire = true
 
-    public init(document: ScriptDocument, progress: CueProgress = CueProgress()) {
+    public init(document: ScriptDocument, progress: CueProgress = CueProgress(), singleCard: Bool = false) {
         self.document = document
         let rawParagraphs = document.paragraphs
         let normalized = rawParagraphs.map { Array(CueText.normalized($0)) }
         paragraphs = rawParagraphs
         main = normalized
-        sideIndex = SideCueIndex(document: document, paragraphs: rawParagraphs)
-        questions = Dictionary(document.questions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        speechIndex = singleCard ? MainSpeechIndex(normalized) : nil
+        sideIndex = singleCard ? nil : SideCueIndex(document: document, paragraphs: rawParagraphs)
+        questions = singleCard ? [:] : Dictionary(document.questions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let index = min(max(0, progress.mainIndex), max(0, normalized.count - 1))
         let length = normalized.isEmpty ? 0 : normalized[index].count
-        let savedOffset = min(max(0, progress.mainOffset), max(0, length - 1))
+        let lastPosition = singleCard && progress.mainOffset == length ? length : max(0, length - 1)
+        let savedOffset = min(max(0, progress.mainOffset), lastPosition)
         self.progress = CueProgress(mainIndex: index, mainOffset: savedOffset, cycle: max(1, progress.cycle))
         if savedOffset > 0 {
             // The persisted offset is already confirmed. Carry its short prefix into the first new utterance.
@@ -197,6 +205,7 @@ public final class CueEngine {
     }
 
     public func answer(_ id: UUID) {
+        guard sideIndex != nil else { return }
         guard questions[id] != nil else {
             notice = "没有找到这条原文答案，请选择已有问答。"
             fence()
@@ -213,6 +222,7 @@ public final class CueEngine {
     }
 
     public func ask(_ question: String) {
+        guard let sideIndex = sideIndex else { return }
         if case let .faq(id)? = sideIndex.match(question, excludingMain: progress.mainIndex, faqOnly: true) {
             answer(id)
         } else {
@@ -223,12 +233,34 @@ public final class CueEngine {
 
     public func clearNotice() { notice = nil }
 
+    /// Keep accepting recognizer snapshots while a manual viewer owns the screen.
+    public func setMatchingSuspended(_ value: Bool) {
+        guard speechIndex != nil, matchingSuspended != value else { return }
+        matchingSuspended = value
+        fence()
+    }
+
+    public func dismissJump() {
+        guard jumpSuggestion != nil else { return }
+        fence()
+    }
+
+    @discardableResult
+    public func confirmJump(_ suggestion: JumpSuggestion) -> Bool {
+        guard !matchingSuspended, let latest = jumpSuggestion, latest.id == suggestion.id else { return false }
+        selectMain(index: latest.paragraphIndex, cycle: progress.cycle, offset: latest.offset)
+        return true
+    }
+
     public func ingest(_ transcript: String, segmentID: UUID) {
         let incoming = Array(CueText.normalized(transcript))
         // Empty renewal callbacks must not retire an active recognizer or move progress.
         guard !incoming.isEmpty else { return }
+        var previousProposal: JumpSuggestion?
         if segment != segmentID {
             guard !retiredSegments.contains(segmentID) else { return }
+            previousProposal = jumpSuggestion
+            jumpSuggestion = nil
             if let segment = segment { retiredSegments.insert(segment) }
             segment = segmentID
             canReacquire = true
@@ -239,6 +271,7 @@ public final class CueEngine {
                 consumed = 0
                 mainTopicEnd = 0
                 controlFrontier = 0
+                commandFloor = 0
                 keywordSnapshot = []
                 keywordFence = 0
                 keywordEchoEnd = 0
@@ -247,6 +280,7 @@ public final class CueEngine {
         guard incoming != snapshot else { return }
         if incoming.count < consumed, snapshot.starts(with: incoming), consumed > retracted.count {
             retracted = snapshot.prefix(consumed)
+            retractedCommandFloor = commandFloor
         }
         var restored = 0
         if !retracted.isEmpty {
@@ -254,20 +288,39 @@ public final class CueEngine {
             else if incoming.starts(with: retracted) { restored = retracted.count; retracted = [] }
             else { retracted = [] }
         }
+        let previousEnd = consumed
         consumed = max(restored, remap(consumed, from: snapshot, to: incoming))
-        mainTopicEnd = remap(mainTopicEnd, from: snapshot, to: incoming)
+        if jumpSuggestion != nil, previousEnd > 0 {
+            // A revision that retracts the evidence also retracts its button.
+            let length = min(6, previousEnd)
+            if consumed < length || !incoming[(consumed - length)..<consumed].elementsEqual(snapshot[(previousEnd - length)..<previousEnd]) {
+                jumpSuggestion = nil
+            }
+        }
         let oldControl = max(restored, remap(controlFrontier, from: snapshot, to: incoming))
-        let hits = freshKeywords(in: incoming)
-        keywordEchoEnd = remap(keywordEchoEnd, from: snapshot, to: incoming)
+        var hits: [SideCueIndex.KeywordHit] = []
+        if let sideIndex = sideIndex {
+            mainTopicEnd = remap(mainTopicEnd, from: snapshot, to: incoming)
+            hits = freshKeywords(in: incoming, index: sideIndex)
+            keywordEchoEnd = remap(keywordEchoEnd, from: snapshot, to: incoming)
+            questionMarkEnd = transcript.lastIndex(where: { $0 == "？" || $0 == "?" }).map {
+                CueText.normalized(String(transcript[...$0])).count
+            } ?? 0
+        } else {
+            commandFloor = max(min(restored, retractedCommandFloor), remap(commandFloor, from: snapshot, to: incoming))
+        }
         snapshot = incoming
         controlFrontier = incoming.count
-        questionMarkEnd = transcript.lastIndex(where: { $0 == "？" || $0 == "?" }).map {
-            CueText.normalized(String(transcript[...$0])).count
-        } ?? 0
+        if matchingSuspended { fence(); return }
 
         let restartWords = Array("从头再讲一遍")
-        if let range = lastOccurrence(restartWords, in: incoming), range.upperBound > oldControl {
+        let commandStart = max(commandFloor, oldControl - restartWords.count + 1)
+        if lastOccurrence(restartWords, in: incoming, from: commandStart) != nil {
             restart()
+            return
+        }
+        if let speechIndex = speechIndex {
+            followSingleCard(speechIndex, previousProposal: previousProposal)
             return
         }
 
@@ -330,7 +383,76 @@ public final class CueEngine {
         consumed = incoming.count
     }
 
-    private func freshKeywords(in incoming: [Character]) -> [SideCueIndex.KeywordHit] {
+    private func followSingleCard(_ index: MainSpeechIndex, previousProposal: JumpSuggestion?) {
+        guard !main.isEmpty else { return }
+        var pending = jumpSuggestion ?? previousProposal
+        for _ in 0..<3 {
+            guard consumed < snapshot.count else { return }
+            let current = progress.mainIndex
+            // A confirmed proposal can point exactly to the end of a paragraph. Its successor
+            // becomes current when the reader actually begins it, including across the last page.
+            let atEnd = !main[current].isEmpty && progress.mainOffset == main[current].count
+            let forward = atEnd ? (current + 1) % main.count : current
+            let offset = atEnd ? 0 : progress.mainOffset
+            let hit = index.locate(in: snapshot, from: consumed, current: current)
+            let cursor = index.continuation(in: forward, offset: offset, evidence: atEnd ? [] : mainEvidence,
+                                            speech: snapshot, from: consumed)
+            var paragraph = current
+            let match: CueAlignment.Match
+            if let cursor = cursor, isClear(cursor, from: offset) || isAdjacent(cursor, from: offset),
+               hit?.prefersContinuation(cursor, in: forward, from: offset) ?? true {
+                if atEnd { advanceMain() }
+                paragraph = forward
+                match = cursor
+            } else if let hit = hit {
+                paragraph = hit.paragraph
+                match = hit.match
+            } else if let pending = pending {
+                let target = main[pending.paragraphIndex]
+                let evidence = Array(target[max(0, pending.offset - 6)..<pending.offset])
+                if let next = index.continuation(in: pending.paragraphIndex, offset: pending.offset, evidence: evidence,
+                                                  speech: snapshot, from: consumed),
+                   isClear(next, from: pending.offset) || isAdjacent(next, from: pending.offset) ||
+                    (next.offset == pending.offset + 1 && next.speechEnd == consumed + 1) {
+                    offerJump(to: pending.paragraphIndex, match: next)
+                } else if snapshot.count - consumed >= 4 {
+                    jumpSuggestion = nil
+                }
+                return
+            } else { return }
+
+            guard (progress.mainIndex - 1...progress.mainIndex + 2).contains(paragraph) else {
+                offerJump(to: paragraph, match: match)
+                return
+            }
+            pending = nil
+            jumpSuggestion = nil
+            progress.mainIndex = paragraph
+            progress.mainOffset = match.offset
+            mainEvidence = match.evidence
+            consumed = match.speechEnd
+            notice = nil
+            if match.completed {
+                let cycle = progress.cycle
+                advanceMain()
+                if progress.cycle != cycle || progress.cycle == Int.max {
+                    consumed = snapshot.count
+                    return
+                }
+            }
+        }
+        consumed = snapshot.count
+    }
+
+    private func offerJump(to paragraph: Int, match: CueAlignment.Match) {
+        consumed = match.speechEnd
+        guard snapshot.count - consumed < 4 else { jumpSuggestion = nil; return }
+        let old = jumpSuggestion.flatMap { $0.paragraphIndex == paragraph ? $0 : nil }
+        jumpSuggestion = JumpSuggestion(paragraphIndex: paragraph, offset: match.offset,
+            preview: old?.preview ?? String(paragraphs[paragraph].prefix(48)), id: old?.id ?? UUID().uuidString)
+    }
+
+    private func freshKeywords(in incoming: [Character], index sideIndex: SideCueIndex) -> [SideCueIndex.KeywordHit] {
         let old = keywordSnapshot
         guard !old.starts(with: incoming) else { return [] }
         var prefix = 0
@@ -426,6 +548,11 @@ public final class CueEngine {
     }
 
     private func fence() {
+        if speechIndex != nil {
+            jumpSuggestion = nil
+            commandFloor = snapshot.count
+            retractedCommandFloor = retracted.count
+        }
         consumed = snapshot.count
         controlFrontier = snapshot.count
         // A tap also fences partial aliases and any temporarily retracted speech.
@@ -459,9 +586,9 @@ public final class CueEngine {
         return newEnd
     }
 
-    private func lastOccurrence(_ needle: [Character], in text: [Character]) -> Range<Int>? {
-        guard !needle.isEmpty, text.count >= needle.count else { return nil }
-        for start in stride(from: text.count - needle.count, through: 0, by: -1) {
+    private func lastOccurrence(_ needle: [Character], in text: [Character], from lower: Int = 0) -> Range<Int>? {
+        guard !needle.isEmpty, text.count - lower >= needle.count else { return nil }
+        for start in stride(from: text.count - needle.count, through: lower, by: -1) {
             if text[start..<(start + needle.count)].elementsEqual(needle) { return start..<(start + needle.count) }
         }
         return nil
@@ -612,7 +739,8 @@ public final class CueEngine {
     private func keepMainTopic(through end: Int, startingAt lowerBound: Int = 0) -> Bool {
         guard !(readingSecondary && keywordSelected) else { return false }
         let start = max(consumed, mainTopicEnd, lowerBound, end - 64)
-        guard start < end, sideIndex.matchesMainTopic(String(snapshot[start..<end]), paragraph: progress.mainIndex) else { return false }
+        guard let sideIndex = sideIndex, start < end,
+              sideIndex.matchesMainTopic(String(snapshot[start..<end]), paragraph: progress.mainIndex) else { return false }
         mainTopicEnd = end
         notice = nil
         return true
@@ -621,7 +749,7 @@ public final class CueEngine {
     @discardableResult
     private func routeUnmatched(startingAt lowerBound: Int = 0) -> Bool {
         let start = max(consumed, mainTopicEnd, lowerBound, snapshot.count - 320)
-        guard start < snapshot.count else { return false }
+        guard let sideIndex = sideIndex, start < snapshot.count else { return false }
         let speech = Array(snapshot[start...])
         // The aligner needs four characters to start. A shorter literal partial is still narration.
         if !main.isEmpty, main[progress.mainIndex].dropFirst(progress.mainOffset).starts(with: speech) { return false }
