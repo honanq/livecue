@@ -25,11 +25,10 @@ final class SingleCardTests: XCTestCase {
     private let far = "取出橙色丝巾和银色"
     private let source = "先看铜镜背后的纹饰"
 
-    func testPreviousNextAndNextTwoLocateInsideParagraphs() {
+    func testPreviousAndNextLocateInsideParagraphs() {
         for (start, target, intro, phrase) in [
             (2, 1, "走到长廊尽头", "抬头观察琉璃瓦的颜色"),
-            (0, 1, "走到长廊尽头", "抬头观察琉璃瓦的颜色"),
-            (0, 2, "绕过灰色拱门", "靠近北侧石刻的凤凰纹样")
+            (0, 1, "走到长廊尽头", "抬头观察琉璃瓦的颜色")
         ] {
             let reader = make(progress: CueProgress(mainIndex: start, cycle: 4))
             reader.ingest(phrase, segmentID: UUID())

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import CueCore
 
 struct PrompterView: View {
@@ -17,33 +18,19 @@ struct PrompterView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            reader
-                .id(model.scriptRevision)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .top) {
-                    if showTranscript { TranscriptDetails(speech: model.speech) }
-                }
-                .overlay(alignment: .bottom) {
-                    if browsedScript == nil, sheet == nil, let suggestion = model.jumpSuggestion {
-                        Button {
-                            if model.confirmJump(suggestion) { resumeMain() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text("第\(suggestion.paragraphIndex + 1)段").fontWeight(.semibold).fixedSize()
-                                Text(verbatim: suggestion.preview).lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text("跳到这里").fontWeight(.semibold).foregroundStyle(CueTheme.accent).fixedSize()
-                            }
-                            .font(.subheadline).padding(.horizontal, 14)
-                            .frame(minHeight: 44).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).padding(.horizontal, 14).padding(.bottom, 4)
-                        .accessibilityHint("确认跳到这段原文继续跟读")
-                        .accessibilityIdentifier("livecue.confirmJump")
-                        .id(suggestion.id)
+            ZStack(alignment: .bottom) {
+                reader
+                    .id(model.scriptRevision)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .top) {
+                        if showTranscript { TranscriptDetails(speech: model.speech) }
                     }
+                if browsedScript == nil, sheet == nil, let suggestion = model.jumpSuggestion {
+                    jumpBanner(suggestion)
+                        .id(suggestion.id)
+                        .zIndex(1)
                 }
+            }
             Divider()
             ListeningDock(speech: model.speech, canNavigate: !model.cards.isEmpty,
                           previous: { model.previous(); resumeMain() },
@@ -74,6 +61,28 @@ struct PrompterView: View {
         .confirmationDialog("回到话术开头？", isPresented: $confirmRestart, titleVisibility: .visible) {
             Button("从头开始") { model.restart(); resumeMain() }
         } message: { Text("当前这份话术的阅读位置将重置。") }
+    }
+
+    private func jumpBanner(_ suggestion: JumpSuggestion) -> some View {
+        let destination = "第 \(suggestion.paragraphIndex + 1) 段"
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Label(destination, systemImage: "arrow.turn.down.right")
+                    .font(.headline)
+                Text(verbatim: suggestion.preview)
+                    .font(.subheadline).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityHidden(true)
+            JumpConfirmationButton(destination: destination, preview: suggestion.preview) {
+                if model.confirmJump(suggestion) { resumeMain() }
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(CueTheme.ink, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 12).padding(.bottom, 6)
     }
 
     private var header: some View {
@@ -144,4 +153,35 @@ struct PrompterView: View {
         followRevision &+= 1
         model.setBrowsing(false)
     }
+}
+
+private struct JumpConfirmationButton: UIViewRepresentable {
+    let destination: String
+    let preview: String
+    let confirm: () -> Void
+
+    func makeUIView(context: Context) -> UIButton {
+        var style = UIButton.Configuration.filled()
+        style.title = "跳到这里"
+        style.baseBackgroundColor = .white
+        style.baseForegroundColor = UIColor(CueTheme.ink)
+        style.cornerStyle = .capsule
+        style.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        let button = UIButton(configuration: style)
+        button.titleLabel?.numberOfLines = 1
+        button.accessibilityIdentifier = "livecue.confirmJump"
+        button.accessibilityLabel = "跳到这里，\(destination)"
+        button.accessibilityValue = preview
+        button.accessibilityHint = "从这段原文继续跟读"
+        // The view is keyed by suggestion ID. A late tap must keep its original target.
+        button.addAction(UIAction { _ in confirm() }, for: .touchUpInside)
+        return button
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        let size = uiView.intrinsicContentSize
+        return CGSize(width: size.width, height: max(44, size.height))
+    }
+
+    func updateUIView(_ uiView: UIButton, context: Context) { }
 }

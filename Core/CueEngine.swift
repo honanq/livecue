@@ -415,13 +415,13 @@ public final class CueEngine {
                    isClear(next, from: pending.offset) || isAdjacent(next, from: pending.offset) ||
                     (next.offset == pending.offset + 1 && next.speechEnd == consumed + 1) {
                     offerJump(to: pending.paragraphIndex, match: next)
-                } else if snapshot.count - consumed >= 4 {
+                } else if snapshot.count - consumed >= Self.unmatchedTailLimit {
                     jumpSuggestion = nil
                 }
                 return
             } else { return }
 
-            guard (progress.mainIndex - 1...progress.mainIndex + 2).contains(paragraph) else {
+            guard MainSpeechIndex.automaticWindow(around: progress.mainIndex).contains(paragraph) else {
                 offerJump(to: paragraph, match: match)
                 return
             }
@@ -444,9 +444,12 @@ public final class CueEngine {
         consumed = snapshot.count
     }
 
+    // Give a pending action room for a short spoken aside. Actual main reading clears it immediately.
+    private static let unmatchedTailLimit = 8
+
     private func offerJump(to paragraph: Int, match: CueAlignment.Match) {
         consumed = match.speechEnd
-        guard snapshot.count - consumed < 4 else { jumpSuggestion = nil; return }
+        guard snapshot.count - consumed < Self.unmatchedTailLimit else { jumpSuggestion = nil; return }
         let old = jumpSuggestion.flatMap { $0.paragraphIndex == paragraph ? $0 : nil }
         jumpSuggestion = JumpSuggestion(paragraphIndex: paragraph, offset: match.offset,
             preview: old?.preview ?? String(paragraphs[paragraph].prefix(48)), id: old?.id ?? UUID().uuidString)

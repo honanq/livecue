@@ -31,11 +31,13 @@ struct MainSpeechIndex {
     }
 
     private let widths: [Int]
+    private let clues: PassageClues
     private let paragraphs: [[Character]]
     private var seeds: [ArraySlice<Character>: Seed] = [:]
 
     init(_ paragraphs: [[Character]]) {
         self.paragraphs = paragraphs
+        clues = PassageClues(paragraphs)
         let short = Set(paragraphs.filter { (4...5).contains($0.count) }.map { $0[...] })
         widths = [6] + Set(short.map(\.count)).sorted(by: >)
         for (paragraph, text) in paragraphs.enumerated() {
@@ -69,7 +71,7 @@ struct MainSpeechIndex {
 
     func locate(in speech: [Character], from floor: Int, current: Int) -> Hit? {
         let start = max(floor, speech.count - 96)
-        let window = (current - 1)...(current + 2)
+        let window = Self.automaticWindow(around: current)
         guard let latest = locate(in: speech, from: start, through: speech.count, window: window) else { return nil }
         // Commit an earlier local phrase in the same packet before presenting a distant one.
         if !window.contains(latest.paragraph),
@@ -78,7 +80,21 @@ struct MainSpeechIndex {
         return latest
     }
 
+    static func automaticWindow(around current: Int) -> ClosedRange<Int> { (current - 1)...(current + 1) }
+
     private func locate(in speech: [Character], from start: Int, through limit: Int, window: ClosedRange<Int>) -> Hit? {
+        let literal = literalHit(in: speech, from: start, through: limit, window: window)
+        if let literal, literal.match.speechEnd == limit { return literal }
+        guard let candidate = clues.locate(speech, from: start, through: limit, paragraphs: paragraphs),
+              candidate.speechEnd > (literal?.match.speechEnd ?? start) else { return literal }
+        let text = paragraphs[candidate.paragraph], end = candidate.sourceEnd
+        let evidence = Array(text[(end - 2)..<end])
+        let match = CueAlignment.Match(offset: end, speechEnd: candidate.speechEnd, completed: end == text.count,
+                                       evidence: evidence)
+        return Hit(paragraph: candidate.paragraph, speechStart: candidate.speechStart, match: match)
+    }
+
+    private func literalHit(in speech: [Character], from start: Int, through limit: Int, window: ClosedRange<Int>) -> Hit? {
         guard limit - start >= 4 else { return nil }
         for end in stride(from: limit, through: start + 4, by: -1) {
             guard let width = widths.first(where: { width in
