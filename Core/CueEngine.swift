@@ -397,6 +397,19 @@ public final class CueEngine {
             let hit = index.locate(in: snapshot, from: consumed, current: current)
             let cursor = index.continuation(in: forward, offset: offset, evidence: atEnd ? [] : mainEvidence,
                                             speech: snapshot, from: consumed)
+            if hit == nil, let proposal = pending {
+                let target = main[proposal.paragraphIndex]
+                let evidence = Array(target[max(0, proposal.offset - 6)..<proposal.offset])
+                if let next = index.continuation(in: proposal.paragraphIndex, offset: proposal.offset, evidence: evidence,
+                                                  speech: snapshot, from: consumed),
+                   isClear(next, from: proposal.offset) || isAdjacent(next, from: proposal.offset) ||
+                    (next.offset == proposal.offset + 1 && next.speechEnd == consumed + 1),
+                   next.speechEnd >= (cursor?.speechEnd ?? consumed) {
+                    // Equally plausible words on both passages must not move an unconfirmed bookmark.
+                    offerJump(to: proposal.paragraphIndex, match: next)
+                    return
+                }
+            }
             var paragraph = current
             let match: CueAlignment.Match
             if let cursor = cursor, isClear(cursor, from: offset) || isAdjacent(cursor, from: offset),
@@ -407,19 +420,10 @@ public final class CueEngine {
             } else if let hit = hit {
                 paragraph = hit.paragraph
                 match = hit.match
-            } else if let pending = pending {
-                let target = main[pending.paragraphIndex]
-                let evidence = Array(target[max(0, pending.offset - 6)..<pending.offset])
-                if let next = index.continuation(in: pending.paragraphIndex, offset: pending.offset, evidence: evidence,
-                                                  speech: snapshot, from: consumed),
-                   isClear(next, from: pending.offset) || isAdjacent(next, from: pending.offset) ||
-                    (next.offset == pending.offset + 1 && next.speechEnd == consumed + 1) {
-                    offerJump(to: pending.paragraphIndex, match: next)
-                } else if snapshot.count - consumed >= Self.unmatchedTailLimit {
-                    jumpSuggestion = nil
-                }
+            } else {
+                if pending != nil, snapshot.count - consumed >= MainSpeechIndex.unmatchedTailLimit { jumpSuggestion = nil }
                 return
-            } else { return }
+            }
 
             guard MainSpeechIndex.automaticWindow(around: progress.mainIndex).contains(paragraph) else {
                 offerJump(to: paragraph, match: match)
@@ -444,12 +448,9 @@ public final class CueEngine {
         consumed = snapshot.count
     }
 
-    // Give a pending action room for a short spoken aside. Actual main reading clears it immediately.
-    private static let unmatchedTailLimit = 8
-
     private func offerJump(to paragraph: Int, match: CueAlignment.Match) {
         consumed = match.speechEnd
-        guard snapshot.count - consumed < Self.unmatchedTailLimit else { jumpSuggestion = nil; return }
+        guard snapshot.count - consumed < MainSpeechIndex.unmatchedTailLimit else { jumpSuggestion = nil; return }
         let old = jumpSuggestion.flatMap { $0.paragraphIndex == paragraph ? $0 : nil }
         jumpSuggestion = JumpSuggestion(paragraphIndex: paragraph, offset: match.offset,
             preview: old?.preview ?? String(paragraphs[paragraph].prefix(48)), id: old?.id ?? UUID().uuidString)

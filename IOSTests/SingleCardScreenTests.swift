@@ -173,6 +173,7 @@ final class SingleCardScreenTests: XCTestCase {
         pane.scrollViewWillBeginDragging(pane)
         pane.setContentOffset(CGPoint(x: 0, y: min(180, pane.contentSize.height - pane.bounds.height)), animated: false)
         pane.scrollViewDidEndDragging(pane, willDecelerate: false)
+        pane.layoutIfNeeded()
         let y = pane.contentOffset.y
         let whileBrowsing = far + "留意画面右上角的金色落款"
         deliver(whileBrowsing, id)

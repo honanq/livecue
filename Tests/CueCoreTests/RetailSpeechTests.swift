@@ -63,6 +63,17 @@ final class RetailSpeechTests: XCTestCase {
         }
     }
 
+    func testPendingJumpSurvivesSharedFollowUpWithoutMovingBookmark() throws {
+        let shared = "穿起来很柔软舒服"
+        let reader = make([shared + "转过来看看鞋面", sole, "重新介绍标准皮鞋尺码" + shared + "接下来量脚长"])
+        let id = UUID()
+        reader.ingest(changed + "嗯怎么说呢", segmentID: id)
+        let hint = try XCTUnwrap(reader.jumpSuggestion)
+        reader.ingest(changed + "嗯怎么说呢" + shared, segmentID: id)
+        XCTAssertEqual(reader.progress, CueProgress())
+        XCTAssertEqual(reader.jumpSuggestion?.id, hint.id)
+    }
+
     func testShortUnmatchedInterjectionDoesNotMakeExistingButtonFlashAway() throws {
         let reader = make([leather, sole, size]), id = UUID()
         reader.ingest(changed, segmentID: id)

@@ -13,11 +13,13 @@ struct PassageClues {
         let speechStart: Int
         let speechEnd: Int
         let score: Int
+        let sourceSpan: Int
     }
 
     private typealias Pair = ArraySlice<Character>
     private static let stopWords = Set("我们 你们 他们 你看 大家 可以 这个 那个 这款 好的 就是 还是 这里 里面 外面 然后 那么 一下 一个 真的 觉得 有点 比较 非常 很好 如果 因为 所以 这样 那样 来说 的话".split(separator: " ").map { Array(String($0))[...] })
     private static let limit = 48
+    private static let particles = Set("的了嘛吗啊嗯呃哦呢吧")
     private var postings: [Pair: [Position]] = [:]
 
     init(_ paragraphs: [[Character]]) {
@@ -34,14 +36,16 @@ struct PassageClues {
     }
 
     private static func useful(_ pair: Pair) -> Bool {
-        pair.first != pair.last && !stopWords.contains(pair) && pair.allSatisfy { $0.isLetter || $0.isNumber }
+        pair.first != pair.last && !stopWords.contains(pair) && pair.allSatisfy {
+            !particles.contains($0) && ($0.isLetter || $0.isNumber)
+        }
     }
 
     func locate(_ speech: [Character], from floor: Int, through limit: Int, paragraphs: [[Character]]) -> Hit? {
         let start = max(floor, limit - 24)
         guard limit - start >= 4 else { return nil }
         // A short ASR filler may follow the last topic word. Never let old evidence in a long packet lead.
-        for end in stride(from: limit, through: max(start + 4, limit - 2), by: -1) {
+        for end in stride(from: limit, through: max(start + 4, limit - MainSpeechIndex.unmatchedTailLimit + 1), by: -1) {
             let last = speech[(end - 2)..<end]
             guard let locations = postings[last], locations.count <= Self.limit else { continue }
             var byParagraph: [Int: Hit] = [:]
@@ -79,10 +83,13 @@ struct PassageClues {
                         speech[end - run - 1] == text[location.start + 1 - run] { run += 1 }
                 score += min(8, run) + max(0, 4 - (end - first) / 5)
                 let hit = Hit(paragraph: location.paragraph, sourceEnd: location.start + 2,
-                              speechStart: min(first, end - run), speechEnd: end, score: score)
+                              speechStart: min(first, end - run), speechEnd: end, score: score,
+                              sourceSpan: (sourceStarts.max()! - sourceStarts.min()!) + 2)
                 if let old = byParagraph[location.paragraph] {
-                    if old.score == score && old.sourceEnd != hit.sourceEnd { ambiguousPosition.insert(location.paragraph) }
-                    if old.score >= score { continue }
+                    if old.score == score {
+                        if old.sourceSpan == hit.sourceSpan && old.sourceEnd != hit.sourceEnd { ambiguousPosition.insert(location.paragraph) }
+                        if old.sourceSpan <= hit.sourceSpan { continue }
+                    } else if old.score > score { continue }
                 }
                 ambiguousPosition.remove(location.paragraph)
                 byParagraph[location.paragraph] = hit

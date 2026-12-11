@@ -80,6 +80,8 @@ struct MainSpeechIndex {
         return latest
     }
 
+    // Keep a candidate through a short spoken aside, until a different passage or new context wins.
+    static let unmatchedTailLimit = 8
     static func automaticWindow(around current: Int) -> ClosedRange<Int> { (current - 1)...(current + 1) }
 
     private func locate(in speech: [Character], from start: Int, through limit: Int, window: ClosedRange<Int>) -> Hit? {
